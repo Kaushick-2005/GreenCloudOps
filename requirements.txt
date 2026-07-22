@@ -1,0 +1,17 @@
+pandas
+numpy
+scikit-learn
+xgboost
+mapie
+shap
+dice-ml
+prometheus-api-client
+kubernetes
+matplotlib
+plotly
+streamlit
+fastapi
+uvicorn
+joblib
+pyyaml
+requests

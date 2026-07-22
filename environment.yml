@@ -1,0 +1,21 @@
+name: greencloudops
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.12
+  - pip
+
+  - pip:
+      - pandas
+      - numpy
+      - scikit-learn
+      - xgboost
+      - mapie
+      - shap
+      - dice-ml
+      - kubernetes
+      - prometheus-api-client
+      - streamlit
+      - fastapi
