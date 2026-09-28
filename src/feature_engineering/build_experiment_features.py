@@ -1,0 +1,297 @@
+import os
+import pandas as pd
+
+
+# =========================================================
+# Configuration
+# =========================================================
+
+INPUT_FILE = (
+    "datasets/raw/"
+    "online_boutique_controlled_experiment_20260928_143720.csv"
+)
+
+OUTPUT_FILE = (
+    "datasets/features/"
+    "online_boutique_experiment_features.csv"
+)
+
+
+# =========================================================
+# Main feature engineering
+# =========================================================
+
+def build_features():
+
+    print("=" * 70)
+    print("GreenCloudOps Experiment Feature Engineering")
+    print("=" * 70)
+
+    # -----------------------------------------------------
+    # Load raw experiment data
+    # -----------------------------------------------------
+
+    df = pd.read_csv(INPUT_FILE)
+
+    print(f"\nInput shape: {df.shape}")
+
+    # -----------------------------------------------------
+    # Parse timestamp
+    # -----------------------------------------------------
+
+    df["Timestamp"] = pd.to_datetime(
+        df["Timestamp"]
+    )
+
+    df = df.sort_values(
+        "Timestamp"
+    ).reset_index(drop=True)
+
+    # -----------------------------------------------------
+    # Aggregate pod-level metrics
+    # into timestamp-level cluster features
+    # -----------------------------------------------------
+
+    cluster = (
+        df.groupby("Timestamp")
+        .agg(
+            total_cpu_m=("CPU_m", "sum"),
+            avg_cpu_m=("CPU_m", "mean"),
+            max_cpu_m=("CPU_m", "max"),
+
+            total_memory_mi=("Memory_Mi", "sum"),
+            avg_memory_mi=("Memory_Mi", "mean"),
+            max_memory_mi=("Memory_Mi", "max"),
+
+            active_pods=("Pod", "nunique"),
+
+            power_w=("Power_W", "sum"),
+        )
+        .reset_index()
+    )
+
+    # -----------------------------------------------------
+    # Workload-level metrics
+    #
+    # These values are repeated for every pod at a given
+    # timestamp, so take the first valid value.
+    # -----------------------------------------------------
+
+    workload = (
+        df.groupby("Timestamp")
+        .agg(
+            Phase=("Phase", "first"),
+            Configured_Users=(
+                "Configured_Users",
+                "first",
+            ),
+            Configured_Rate=(
+                "Configured_Rate",
+                "first",
+            ),
+            Throughput_RPS=(
+                "Throughput_RPS",
+                "first",
+            ),
+            Latency_ms=(
+                "Latency_ms",
+                "first",
+            ),
+            Failure_Rate_pct=(
+                "Failure_Rate_pct",
+                "first",
+            ),
+            Total_Requests=(
+                "Total_Requests",
+                "first",
+            ),
+            Total_Failures=(
+                "Total_Failures",
+                "first",
+            ),
+        )
+        .reset_index()
+    )
+
+    # -----------------------------------------------------
+    # Merge cluster + workload features
+    # -----------------------------------------------------
+
+    features = cluster.merge(
+        workload,
+        on="Timestamp",
+        how="left",
+    )
+
+    features = features.sort_values(
+        "Timestamp"
+    ).reset_index(drop=True)
+
+    # -----------------------------------------------------
+    # Time features
+    # -----------------------------------------------------
+
+    features["hour"] = (
+        features["Timestamp"].dt.hour
+    )
+
+    features["minute"] = (
+        features["Timestamp"].dt.minute
+    )
+
+    features["second"] = (
+        features["Timestamp"].dt.second
+    )
+
+    # -----------------------------------------------------
+    # Temporal changes
+    # -----------------------------------------------------
+
+    features["cpu_change_m"] = (
+        features["total_cpu_m"].diff()
+    )
+
+    features["memory_change_mi"] = (
+        features["total_memory_mi"].diff()
+    )
+
+    features["throughput_change_rps"] = (
+        features["Throughput_RPS"].diff()
+    )
+
+    features["latency_change_ms"] = (
+        features["Latency_ms"].diff()
+    )
+
+    features["power_change_w"] = (
+        features["power_w"].diff()
+    )
+
+    # -----------------------------------------------------
+    # Rolling features
+    #
+    # Three observations correspond to approximately
+    # 30 seconds because the experiment samples every
+    # 10 seconds.
+    # -----------------------------------------------------
+
+    features["cpu_rolling_mean_3"] = (
+        features["total_cpu_m"]
+        .rolling(3)
+        .mean()
+    )
+
+    features["cpu_rolling_std_3"] = (
+        features["total_cpu_m"]
+        .rolling(3)
+        .std()
+    )
+
+    features["throughput_rolling_mean_3"] = (
+        features["Throughput_RPS"]
+        .rolling(3)
+        .mean()
+    )
+
+    features["latency_rolling_mean_3"] = (
+        features["Latency_ms"]
+        .rolling(3)
+        .mean()
+    )
+
+    # -----------------------------------------------------
+    # Keep only rows with valid workload metrics
+    # -----------------------------------------------------
+
+    before = len(features)
+
+    features = features.dropna(
+        subset=[
+            "Throughput_RPS",
+            "Latency_ms",
+            "Failure_Rate_pct",
+        ]
+    ).reset_index(drop=True)
+
+    removed = before - len(features)
+
+    print(
+        f"\nRemoved {removed} rows "
+        f"with unavailable interval workload metrics."
+    )
+
+    # -----------------------------------------------------
+    # Save
+    # -----------------------------------------------------
+
+    os.makedirs(
+        os.path.dirname(OUTPUT_FILE),
+        exist_ok=True,
+    )
+
+    features.to_csv(
+        OUTPUT_FILE,
+        index=False,
+    )
+
+    # -----------------------------------------------------
+    # Summary
+    # -----------------------------------------------------
+
+    print("\nFEATURE DATASET")
+    print("-" * 70)
+
+    print(
+        f"Shape: {features.shape}"
+    )
+
+    print(
+        f"Output: {OUTPUT_FILE}"
+    )
+
+    print("\nColumns:")
+
+    for column in features.columns:
+        print(f"  - {column}")
+
+    print("\nRows by phase:")
+
+    print(
+        features.groupby("Phase")
+        .size()
+        .to_string()
+    )
+
+    print("\nMissing values:")
+
+    print(
+        features.isna().sum()
+        .to_string()
+    )
+
+    print("\nPhase-level summary:")
+
+    print(
+        features.groupby("Phase")[
+            [
+                "total_cpu_m",
+                "avg_cpu_m",
+                "max_cpu_m",
+                "total_memory_mi",
+                "Throughput_RPS",
+                "Latency_ms",
+                "Failure_Rate_pct",
+            ]
+        ]
+        .mean()
+        .round(3)
+        .to_string()
+    )
+
+    print("\n" + "=" * 70)
+    print("FEATURE ENGINEERING COMPLETED")
+    print("=" * 70)
+
+
+if __name__ == "__main__":
+    build_features()

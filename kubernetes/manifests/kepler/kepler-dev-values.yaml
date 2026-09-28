@@ -1,0 +1,8 @@
+config:
+  dev:
+    fake-cpu-meter:
+      enabled: true
+
+  kube:
+    podInformer:
+      mode: apiserver
