@@ -1,8 +1,9 @@
 """
 GreenCloudOps - Static-SPTS Baseline
 
-Static-SPTS uses the SAME candidate generation and objective definitions
-as CA-SPTS, but uses ONE fixed weight vector for every context.
+Static-SPTS uses the SAME candidate generation and objective
+definitions as CA-SPTS, but applies ONE fixed weight vector
+to every context.
 
 Purpose:
     Isolate the contribution of context adaptation.
@@ -21,10 +22,11 @@ Comparison:
 
 IMPORTANT:
 - This is a baseline, not a proposed replacement for CA-SPTS.
-- Energy remains neutral because the current WSL2 Kepler setup uses
-  a synthetic/fake meter.
-- Reliability is currently a headroom-based prototype proxy.
-- Fixed weights are experimental baseline parameters.
+- Performance and reliability are decision-layer proxies.
+- They are NOT measured candidate-specific latency/SLA outcomes.
+- Energy remains neutral because the current WSL2 Kepler setup
+  uses a synthetic/fake meter.
+- Static-SPTS uses the same objective implementation as CA-SPTS.
 """
 
 from pathlib import Path
@@ -64,14 +66,6 @@ OUTPUT_FILE = (
 # =====================================================================
 # STATIC WEIGHTS
 # =====================================================================
-#
-# IMPORTANT:
-# The same weights are applied to EVERY observation regardless of
-# detected context.
-#
-# These match the NORMAL CA-SPTS weights so that the comparison isolates
-# context adaptation rather than simply changing the overall preference.
-# =====================================================================
 
 STATIC_WEIGHTS = {
     "performance": 0.30,
@@ -82,7 +76,7 @@ STATIC_WEIGHTS = {
 
 
 # =====================================================================
-# CANDIDATE CONFIGURATION
+# CANDIDATES
 # =====================================================================
 
 CANDIDATES = {
@@ -92,7 +86,9 @@ CANDIDATES = {
 }
 
 CPU_GRANULARITY_M = 10.0
+
 MIN_CPU_M = 10.0
+
 MAX_CPU_M = 2000.0
 
 
@@ -124,24 +120,31 @@ def validate_weights():
             "Static-SPTS contains a negative weight."
         )
 
+    print("\nValidating Static-SPTS weights...")
+
     print(
-        f"  Performance  = {STATIC_WEIGHTS['performance']:.2f}"
+        f"  Performance  = "
+        f"{STATIC_WEIGHTS['performance']:.2f}"
     )
 
     print(
-        f"  Energy       = {STATIC_WEIGHTS['energy']:.2f}"
+        f"  Energy       = "
+        f"{STATIC_WEIGHTS['energy']:.2f}"
     )
 
     print(
-        f"  Cost         = {STATIC_WEIGHTS['cost']:.2f}"
+        f"  Cost         = "
+        f"{STATIC_WEIGHTS['cost']:.2f}"
     )
 
     print(
-        f"  Reliability  = {STATIC_WEIGHTS['reliability']:.2f}"
+        f"  Reliability  = "
+        f"{STATIC_WEIGHTS['reliability']:.2f}"
     )
 
     print(
-        f"  Total        = {total:.2f}"
+        f"  Total        = "
+        f"{total:.2f}"
     )
 
     print(
@@ -157,7 +160,8 @@ def round_cpu(value):
 
     rounded = (
         np.ceil(
-            value / CPU_GRANULARITY_M
+            value
+            / CPU_GRANULARITY_M
         )
         * CPU_GRANULARITY_M
     )
@@ -190,20 +194,26 @@ def normalize(
     )
 
     minimum = np.min(values)
+
     maximum = np.max(values)
 
     if np.isclose(
         minimum,
         maximum,
     ):
-        return np.ones_like(values) * 0.5
+        return (
+            np.ones_like(values)
+            * 0.5
+        )
 
     score = (
-        (values - minimum)
-        / (maximum - minimum)
+        values - minimum
+    ) / (
+        maximum - minimum
     )
 
     if not higher_is_better:
+
         score = 1.0 - score
 
     return score
@@ -219,12 +229,24 @@ def build_candidates(row):
         row["total_cpu_m"]
     )
 
+    throughput = float(
+        row["Throughput_RPS"]
+    )
+
+    failure_rate = float(
+        row["Failure_Rate_pct"]
+    )
+
     candidate_rows = []
 
-    for candidate_name, multiplier in CANDIDATES.items():
+    for (
+        candidate_name,
+        multiplier,
+    ) in CANDIDATES.items():
 
         allocation = round_cpu(
-            observed_cpu * multiplier
+            observed_cpu
+            * multiplier
         )
 
         headroom = (
@@ -240,11 +262,26 @@ def build_candidates(row):
 
         candidate_rows.append(
             {
-                "Candidate": candidate_name,
-                "Multiplier": multiplier,
-                "Observed_CPU_m": observed_cpu,
-                "Recommended_CPU_m": allocation,
-                "Headroom_pct": headroom,
+                "Candidate":
+                    candidate_name,
+
+                "Multiplier":
+                    multiplier,
+
+                "Observed_CPU_m":
+                    observed_cpu,
+
+                "Recommended_CPU_m":
+                    allocation,
+
+                "Headroom_pct":
+                    headroom,
+
+                "Observed_Throughput_RPS":
+                    throughput,
+
+                "Observed_Failure_Rate_pct":
+                    failure_rate,
             }
         )
 
@@ -261,6 +298,10 @@ def calculate_objective_scores(
     candidate_group,
 ):
 
+    # ---------------------------------------------------------------
+    # Candidate allocations
+    # ---------------------------------------------------------------
+
     allocations = (
         candidate_group[
             "Recommended_CPU_m"
@@ -269,31 +310,157 @@ def calculate_objective_scores(
         .to_numpy()
     )
 
-    # Lower allocation = lower resource cost.
+    # ---------------------------------------------------------------
+    # Observed workload
+    # ---------------------------------------------------------------
+
+    throughput = float(
+        candidate_group[
+            "Observed_Throughput_RPS"
+        ].iloc[0]
+    )
+
+    failure_rate = float(
+        candidate_group[
+            "Observed_Failure_Rate_pct"
+        ].iloc[0]
+    )
+
+    headroom = (
+        candidate_group[
+            "Headroom_pct"
+        ]
+        .astype(float)
+        .to_numpy()
+    )
+
+    # ---------------------------------------------------------------
+    # Workload pressure
+    # ---------------------------------------------------------------
+    #
+    # Controlled experiment workload range:
+    #
+    # approximately 1 RPS -> low pressure
+    # approximately 8.8 RPS -> high pressure
+    #
+    # This is an observed workload-pressure indicator.
+    #
+
+    pressure = np.clip(
+        (
+            throughput - 1.0
+        )
+        / (
+            8.8 - 1.0
+        ),
+        0.0,
+        1.0,
+    )
+
+    # ---------------------------------------------------------------
+    # Workload-dependent target headroom
+    # ---------------------------------------------------------------
+
+    target_headroom = (
+        10.0
+        + 20.0 * pressure
+    )
+
+    # ---------------------------------------------------------------
+    # Performance adequacy
+    # ---------------------------------------------------------------
+    #
+    # Candidate performance is represented by how close candidate
+    # headroom is to the workload-dependent target.
+    #
+    # This is a decision-layer proxy.
+    # It is NOT measured latency.
+    #
+
+    performance_sigma = 15.0
+
+    performance_score = np.exp(
+        -0.5
+        * (
+            (
+                headroom
+                - target_headroom
+            )
+            / performance_sigma
+        ) ** 2
+    )
+
+    performance_score = np.clip(
+        performance_score,
+        0.0,
+        1.0,
+    )
+
+    # ---------------------------------------------------------------
+    # Resource cost
+    # ---------------------------------------------------------------
+
     cost_score = normalize(
         allocations,
         higher_is_better=False,
     )
 
-    # Physical energy unavailable in current WSL2 environment.
-    energy_score = np.ones(
-        len(candidate_group)
-    ) * 0.5
+    # ---------------------------------------------------------------
+    # Energy
+    # ---------------------------------------------------------------
+    #
+    # Physical energy measurement is unavailable because the current
+    # WSL2 Kepler configuration uses a synthetic/fake meter.
+    #
+    # Therefore energy remains neutral.
+    #
 
-    # More headroom = stronger prototype performance score.
-    performance_score = normalize(
-        candidate_group[
-            "Headroom_pct"
-        ],
-        higher_is_better=True,
+    energy_score = (
+        np.ones(
+            len(candidate_group)
+        )
+        * 0.5
     )
 
-    # More headroom = stronger prototype reliability score.
-    reliability_score = normalize(
-        candidate_group[
-            "Headroom_pct"
-        ],
-        higher_is_better=True,
+    # ---------------------------------------------------------------
+    # Reliability
+    # ---------------------------------------------------------------
+    #
+    # Reliability combines candidate headroom with observed failure
+    # rate.
+    #
+    # Higher observed failure rate increases required safety margin.
+    #
+    # This is a decision-layer reliability proxy.
+    #
+
+    observed_failure = np.clip(
+        failure_rate / 5.0,
+        0.0,
+        1.0,
+    )
+
+    reliability_target = (
+        target_headroom
+        + 20.0
+        * observed_failure
+    )
+
+    reliability_score = (
+        1.0
+        - np.exp(
+            -headroom
+            / np.maximum(
+                reliability_target,
+                1.0,
+            )
+        )
+    )
+
+    reliability_score = np.clip(
+        reliability_score,
+        0.0,
+        1.0,
     )
 
     return (
@@ -322,6 +489,10 @@ def calculate_static_spts(
         candidate_group
     )
 
+    # ---------------------------------------------------------------
+    # Static-SPTS score
+    # ---------------------------------------------------------------
+
     score = (
         STATIC_WEIGHTS["performance"]
         * performance
@@ -338,32 +509,77 @@ def calculate_static_spts(
 
     result = candidate_group.copy()
 
-    result["Context"] = detected_context
+    # ---------------------------------------------------------------
+    # Context
+    # ---------------------------------------------------------------
 
-    result["Weight_Performance"] = (
-        STATIC_WEIGHTS["performance"]
-    )
+    result[
+        "Context"
+    ] = detected_context
 
-    result["Weight_Energy"] = (
-        STATIC_WEIGHTS["energy"]
-    )
+    # ---------------------------------------------------------------
+    # Fixed weights
+    # ---------------------------------------------------------------
 
-    result["Weight_Cost"] = (
-        STATIC_WEIGHTS["cost"]
-    )
+    result[
+        "Weight_Performance"
+    ] = STATIC_WEIGHTS[
+        "performance"
+    ]
 
-    result["Weight_Reliability"] = (
-        STATIC_WEIGHTS["reliability"]
-    )
+    result[
+        "Weight_Energy"
+    ] = STATIC_WEIGHTS[
+        "energy"
+    ]
 
-    result["Performance_Score"] = performance
-    result["Energy_Score"] = energy
-    result["Cost_Score"] = cost
-    result["Reliability_Score"] = reliability
+    result[
+        "Weight_Cost"
+    ] = STATIC_WEIGHTS[
+        "cost"
+    ]
 
-    result["Static_SPTS_Score"] = score
+    result[
+        "Weight_Reliability"
+    ] = STATIC_WEIGHTS[
+        "reliability"
+    ]
 
-    result["Selected"] = False
+    # ---------------------------------------------------------------
+    # Objective scores
+    # ---------------------------------------------------------------
+
+    result[
+        "Performance_Score"
+    ] = performance
+
+    result[
+        "Energy_Score"
+    ] = energy
+
+    result[
+        "Cost_Score"
+    ] = cost
+
+    result[
+        "Reliability_Score"
+    ] = reliability
+
+    # ---------------------------------------------------------------
+    # Static-SPTS score
+    # ---------------------------------------------------------------
+
+    result[
+        "Static_SPTS_Score"
+    ] = score
+
+    result[
+        "Selected"
+    ] = False
+
+    # ---------------------------------------------------------------
+    # Select best candidate
+    # ---------------------------------------------------------------
 
     best_index = (
         result[
@@ -387,29 +603,22 @@ def calculate_static_spts(
 def main():
 
     print("=" * 70)
-    print("GreenCloudOps Static-SPTS Baseline")
+
+    print(
+        "GreenCloudOps Static-SPTS "
+        "Controlled Baseline Evaluation"
+    )
+
     print("=" * 70)
-
-    print(
-        "\nStatic-SPTS uses fixed weights for every context."
-    )
-
-    print(
-        "CA-SPTS context-dependent weights are NOT used here."
-    )
 
     # ---------------------------------------------------------------
     # Validate
     # ---------------------------------------------------------------
 
-    print(
-        "\nValidating Static-SPTS weights..."
-    )
-
     validate_weights()
 
     # ---------------------------------------------------------------
-    # Files
+    # Check files
     # ---------------------------------------------------------------
 
     if not FEATURE_FILE.exists():
@@ -427,7 +636,7 @@ def main():
         )
 
     # ---------------------------------------------------------------
-    # Load
+    # Load data
     # ---------------------------------------------------------------
 
     features = pd.read_csv(
@@ -449,59 +658,83 @@ def main():
     )
 
     # ---------------------------------------------------------------
-    # Validate columns
+    # Required feature columns
     # ---------------------------------------------------------------
 
-    if "Timestamp" not in features.columns:
+    required_features = [
+        "Timestamp",
+        "total_cpu_m",
+        "Throughput_RPS",
+        "Failure_Rate_pct",
+    ]
+
+    for column in required_features:
+
+        if column not in features.columns:
+
+            raise ValueError(
+                f"Missing feature column: "
+                f"{column}"
+            )
+
+    # ---------------------------------------------------------------
+    # Required context columns
+    # ---------------------------------------------------------------
+
+    if (
+        "Timestamp"
+        not in contexts.columns
+    ):
 
         raise ValueError(
-            "Feature file has no Timestamp column."
+            "Context file does not contain "
+            "Timestamp."
         )
 
-    if "total_cpu_m" not in features.columns:
+    if (
+        "Detected_Context"
+        not in contexts.columns
+    ):
 
         raise ValueError(
-            "Feature file has no total_cpu_m column."
-        )
-
-    if "Timestamp" not in contexts.columns:
-
-        raise ValueError(
-            "Context file has no Timestamp column."
-        )
-
-    if "Detected_Context" not in contexts.columns:
-
-        raise ValueError(
-            "Context file has no Detected_Context column."
+            "Context file does not contain "
+            "Detected_Context."
         )
 
     # ---------------------------------------------------------------
     # Parse timestamps
     # ---------------------------------------------------------------
 
-    features["Timestamp"] = pd.to_datetime(
+    features[
+        "Timestamp"
+    ] = pd.to_datetime(
         features["Timestamp"]
     )
 
-    contexts["Timestamp"] = pd.to_datetime(
+    contexts[
+        "Timestamp"
+    ] = pd.to_datetime(
         contexts["Timestamp"]
     )
 
-    features = (
-        features
-        .sort_values("Timestamp")
-        .reset_index(drop=True)
+    # ---------------------------------------------------------------
+    # Sort
+    # ---------------------------------------------------------------
+
+    features = features.sort_values(
+        "Timestamp"
+    ).reset_index(
+        drop=True
     )
 
-    contexts = (
-        contexts
-        .sort_values("Timestamp")
-        .reset_index(drop=True)
+    contexts = contexts.sort_values(
+        "Timestamp"
+    ).reset_index(
+        drop=True
     )
 
     # ---------------------------------------------------------------
-    # Merge context detection
+    # Merge context
     # ---------------------------------------------------------------
 
     merged = pd.merge_asof(
@@ -510,8 +743,6 @@ def main():
             [
                 "Timestamp",
                 "Detected_Context",
-                "Detection_Reason",
-                "Uncertainty_Ratio",
             ]
         ],
         on="Timestamp",
@@ -521,110 +752,82 @@ def main():
         ),
     )
 
-    merged["Context"] = (
-        merged["Detected_Context"]
-        .fillna("normal")
-        .astype(str)
-        .str.lower()
-        .str.strip()
-    )
+    # ---------------------------------------------------------------
+    # Validate context matching
+    # ---------------------------------------------------------------
 
-    # Recovery is grouped with normal for this initial experiment.
-    merged["Context"] = (
-        merged["Context"]
-        .replace(
-            {
-                "recovery": "normal"
-            }
-        )
-    )
-
-    matched = (
-        merged["Detected_Context"]
+    matched_contexts = (
+        merged[
+            "Detected_Context"
+        ]
         .notna()
         .sum()
     )
 
     print(
-        "\nContext matching:"
+        f"\nMatched context observations: "
+        f"{matched_contexts}/"
+        f"{len(merged)}"
     )
 
-    print(
-        f"  Matched: "
-        f"{matched}/{len(merged)}"
-    )
+    if matched_contexts == 0:
+
+        raise ValueError(
+            "No observations could be "
+            "matched with detected contexts."
+        )
 
     # ---------------------------------------------------------------
-    # Evaluate every observation
+    # Generate decisions
     # ---------------------------------------------------------------
 
     all_results = []
 
     for _, row in merged.iterrows():
 
+        context = row[
+            "Detected_Context"
+        ]
+
+        if pd.isna(context):
+
+            continue
+
         candidates = build_candidates(
             row
         )
 
-        candidates["Timestamp"] = (
-            row["Timestamp"]
-        )
-
-        candidates["Experimental_Phase"] = (
-            row.get(
-                "Experimental_Phase",
-                np.nan,
-            )
-        )
-
-        candidates["Throughput_RPS"] = (
-            row.get(
-                "Throughput_RPS",
-                np.nan,
-            )
-        )
-
-        candidates["Latency_ms"] = (
-            row.get(
-                "Latency_ms",
-                np.nan,
-            )
-        )
-
-        candidates["Failure_Rate_pct"] = (
-            row.get(
-                "Failure_Rate_pct",
-                np.nan,
-            )
-        )
-
-        candidates["Detection_Reason"] = (
-            row.get(
-                "Detection_Reason",
-                "",
-            )
-        )
-
-        candidates["Uncertainty_Ratio"] = (
-            row.get(
-                "Uncertainty_Ratio",
-                np.nan,
-            )
-        )
-
         scored = calculate_static_spts(
             candidates,
-            row["Context"],
+            str(context),
+        )
+
+        scored[
+            "Timestamp"
+        ] = row[
+            "Timestamp"
+        ]
+
+        scored[
+            "Experimental_Phase"
+        ] = row.get(
+            "Phase",
+            "unknown",
         )
 
         all_results.append(
             scored
         )
 
+    # ---------------------------------------------------------------
+    # Validate results
+    # ---------------------------------------------------------------
+
     if not all_results:
 
         raise RuntimeError(
-            "No Static-SPTS observations generated."
+            "No Static-SPTS results "
+            "were generated."
         )
 
     results = pd.concat(
@@ -633,19 +836,20 @@ def main():
     )
 
     # ---------------------------------------------------------------
-    # Candidate rank
+    # Sort
     # ---------------------------------------------------------------
 
-    results["Candidate_Rank"] = (
-        results
-        .groupby("Timestamp")[
-            "Static_SPTS_Score"
-        ]
-        .rank(
-            ascending=False,
-            method="first",
-        )
-        .astype(int)
+    results = results.sort_values(
+        [
+            "Timestamp",
+            "Static_SPTS_Score",
+        ],
+        ascending=[
+            True,
+            False,
+        ],
+    ).reset_index(
+        drop=True
     )
 
     # ---------------------------------------------------------------
@@ -663,44 +867,22 @@ def main():
     )
 
     # ---------------------------------------------------------------
-    # Selected
+    # Summary
     # ---------------------------------------------------------------
 
     selected = results[
-        results["Selected"] == True
+        results["Selected"]
+        == True
     ].copy()
 
-    # ---------------------------------------------------------------
-    # Results
-    # ---------------------------------------------------------------
-
-    print("\n" + "=" * 70)
-    print("STATIC-SPTS RESULTS")
-    print("=" * 70)
-
     print(
-        f"\nTotal observations: "
-        f"{len(merged)}"
-    )
-
-    print(
-        f"Candidate evaluations: "
+        f"\nCandidate evaluations: "
         f"{len(results)}"
     )
 
     print(
-        f"Selected recommendations: "
+        f"Recommendations: "
         f"{len(selected)}"
-    )
-
-    print(
-        "\nSelected context distribution:"
-    )
-
-    print(
-        selected["Context"]
-        .value_counts()
-        .to_string()
     )
 
     print(
@@ -708,102 +890,95 @@ def main():
     )
 
     print(
-        selected["Candidate"]
+        selected[
+            "Candidate"
+        ]
         .value_counts()
+        .sort_index()
         .to_string()
     )
 
     print(
-        "\nContext vs selected candidate:"
-    )
-
-    context_candidate = pd.crosstab(
-        selected["Context"],
-        selected["Candidate"],
+        "\nContext distribution:"
     )
 
     print(
-        context_candidate.to_string()
+        selected[
+            "Context"
+        ]
+        .value_counts()
+        .sort_index()
+        .to_string()
     )
 
     print(
-        "\nMean selected CPU allocation by context:"
+        "\nMean selected CPU allocation "
+        "by context:"
     )
 
-    allocation_summary = (
-        selected
-        .groupby("Context")[
+    print(
+        selected.groupby(
+            "Context"
+        )[
             "Recommended_CPU_m"
         ]
-        .agg(
-            [
-                "count",
-                "mean",
-                "median",
-                "min",
-                "max",
-            ]
-        )
+        .mean()
+        .round(2)
+        .to_string()
     )
 
     print(
-        allocation_summary.to_string()
+        "\nMean Static-SPTS score "
+        "by context:"
     )
 
     print(
-        "\nMean Static-SPTS score by context:"
-    )
-
-    score_summary = (
-        selected
-        .groupby("Context")[
+        selected.groupby(
+            "Context"
+        )[
             "Static_SPTS_Score"
         ]
         .mean()
+        .round(4)
+        .to_string()
     )
 
     print(
-        score_summary.to_string()
+        "\nMean objective scores:"
     )
 
-    print(
-        "\nExample recommendations:"
-    )
-
-    display_columns = [
-        "Timestamp",
-        "Context",
-        "Candidate",
-        "Observed_CPU_m",
-        "Recommended_CPU_m",
-        "Headroom_pct",
+    objective_columns = [
         "Performance_Score",
         "Energy_Score",
         "Cost_Score",
         "Reliability_Score",
-        "Static_SPTS_Score",
     ]
 
     print(
         selected[
-            display_columns
+            objective_columns
         ]
-        .head(15)
-        .to_string(index=False)
+        .mean()
+        .round(4)
+        .to_string()
     )
 
     print(
-        "\nResults saved to:"
+        f"\nResults saved to:"
+        f"\n{OUTPUT_FILE}"
     )
 
     print(
-        f"  {OUTPUT_FILE}"
+        "\nStatic-SPTS evaluation completed."
     )
 
-    print(
-        "\nStatic-SPTS baseline completed."
-    )
+    print("=" * 70)
 
+
+# =====================================================================
+# ENTRY POINT
+# =====================================================================
 
 if __name__ == "__main__":
+
     main()

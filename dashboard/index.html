@@ -1,0 +1,930 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GreenCloudOps | AIOps Control Center</title>
+  <link rel="stylesheet" href="/dashboard/styles.css">
+</head>
+
+<body>
+
+<div class="app-shell">
+
+  <aside class="sidebar">
+
+    <div class="brand">
+      <div class="brand-mark">G</div>
+      <div>
+        <div class="brand-name">GreenCloudOps</div>
+        <div class="brand-subtitle">AIOps Control Center</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+
+      <a class="nav-item active" href="#overview">
+        <span>◈</span> Overview
+      </a>
+
+      <a class="nav-item" href="#prediction">
+        <span>◌</span> Prediction
+      </a>
+
+      <a class="nav-item" href="#optimization">
+        <span>◆</span> CA-SPTS Decision
+      </a>
+
+      <a class="nav-item" href="#comparison">
+        <span>⇄</span> Baseline Comparison
+      </a>
+
+      <a class="nav-item" href="#explainability">
+        <span>✦</span> Explainability
+      </a>
+
+      <a class="nav-item" href="#approval">
+        <span>✓</span> Approval
+      </a>
+
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="status-dot"></div>
+      <div>
+        <strong>System Ready</strong>
+        <small>API connected</small>
+      </div>
+    </div>
+
+  </aside>
+
+
+  <main class="main">
+
+    <header class="topbar">
+
+      <div>
+
+        <div class="eyebrow">
+          KUBERNETES • SUSTAINABILITY • AIOPS
+        </div>
+
+        <h1>Cluster Optimization Control Center</h1>
+
+        <p>
+          Context-aware resource recommendations with explainable ML.
+        </p>
+
+      </div>
+
+      <div class="topbar-right">
+
+        <span id="dataMode" class="mode-badge">
+          EXPERIMENT DATA
+        </span>
+
+        <span id="lastUpdated" class="last-updated">
+          Loading...
+        </span>
+
+      </div>
+
+    </header>
+
+
+    <div id="errorBanner" class="error-banner hidden"></div>
+
+
+    <!-- OVERVIEW -->
+
+    <section id="overview" class="section">
+
+      <div class="section-heading">
+
+        <div>
+          <span class="section-kicker">
+            01 / OPERATIONS
+          </span>
+
+          <h2>Cluster Overview</h2>
+        </div>
+
+        <span id="contextBadge" class="context-badge">
+          Loading
+        </span>
+
+      </div>
+
+
+      <div class="metric-grid">
+
+        <article class="metric-card">
+
+          <span>Observed CPU</span>
+
+          <strong id="observedCpu">—</strong>
+
+          <small>
+            Current workload observation
+          </small>
+
+        </article>
+
+
+        <article class="metric-card accent">
+
+          <span>Recommended CPU</span>
+
+          <strong id="recommendedCpu">—</strong>
+
+          <small>
+            CA-SPTS selected allocation
+          </small>
+
+        </article>
+
+
+        <article class="metric-card">
+
+          <span>Throughput</span>
+
+          <strong id="throughput">—</strong>
+
+          <small>
+            Requests per second
+          </small>
+
+        </article>
+
+
+        <article class="metric-card">
+
+          <span>Failure Rate</span>
+
+          <strong id="failureRate">—</strong>
+
+          <small>
+            Observed request failures
+          </small>
+
+        </article>
+
+
+        <article class="metric-card score-card">
+
+          <span>CA-SPTS Score</span>
+
+          <strong id="sptsScore">—</strong>
+
+          <small>
+            Selected candidate score
+          </small>
+
+        </article>
+
+      </div>
+
+
+      <div class="two-column">
+
+
+        <article class="panel">
+
+          <div class="panel-header">
+
+            <div>
+              <span class="panel-kicker">
+                DECISION STATE
+              </span>
+
+              <h3>
+                Current Recommendation
+              </h3>
+            </div>
+
+            <span id="candidateBadge"
+                  class="candidate-badge">
+              —
+            </span>
+
+          </div>
+
+
+          <div class="decision-layout">
+
+            <div class="allocation-ring">
+
+              <div class="ring-value">
+
+                <span id="ringCpu">
+                  —
+                </span>
+
+                <small>
+                  CPU m
+                </small>
+
+              </div>
+
+            </div>
+
+
+            <div class="decision-details">
+
+              <div class="detail-row">
+                <span>Context</span>
+                <strong id="decisionContext">—</strong>
+              </div>
+
+              <div class="detail-row">
+                <span>Headroom</span>
+                <strong id="headroom">—</strong>
+              </div>
+
+              <div class="detail-row">
+                <span>Experiment phase</span>
+                <strong id="phase">—</strong>
+              </div>
+
+              <div class="detail-row">
+                <span>Decision time</span>
+                <strong id="decisionTime">—</strong>
+              </div>
+
+            </div>
+
+          </div>
+
+        </article>
+
+
+        <article class="panel">
+
+          <div class="panel-header">
+
+            <div>
+              <span class="panel-kicker">
+                CONTEXT DETECTION
+              </span>
+
+              <h3>
+                Workload State Distribution
+              </h3>
+            </div>
+
+          </div>
+
+          <div id="contextBars"
+               class="bar-list">
+          </div>
+
+        </article>
+
+      </div>
+
+    </section>
+
+
+    <!-- PREDICTION -->
+
+    <section id="prediction" class="section">
+
+      <div class="section-heading">
+
+        <div>
+          <span class="section-kicker">
+            02 / FORECASTING
+          </span>
+
+          <h2>
+            Workload Prediction
+          </h2>
+        </div>
+
+        <span class="subtle-badge">
+          XGBoost + MAPIE
+        </span>
+
+      </div>
+
+
+      <div class="prediction-grid">
+
+
+        <article class="panel">
+
+          <div class="panel-header">
+
+            <div>
+
+              <span class="panel-kicker">
+                LATEST TEST OBSERVATION
+              </span>
+
+              <h3>
+                CPU Forecast Envelope
+              </h3>
+
+            </div>
+
+            <span id="coverageBadge"
+                  class="coverage-badge">
+              —
+            </span>
+
+          </div>
+
+
+          <div class="forecast-values">
+
+            <div>
+              <span>Actual</span>
+              <strong id="actualCpu">—</strong>
+            </div>
+
+            <div>
+              <span>Predicted</span>
+              <strong id="predictedCpu">—</strong>
+            </div>
+
+            <div>
+              <span>Lower Bound</span>
+              <strong id="lowerCpu">—</strong>
+            </div>
+
+            <div>
+              <span>Upper Bound</span>
+              <strong id="upperCpu">—</strong>
+            </div>
+
+          </div>
+
+
+          <div class="range-track">
+
+            <div id="rangeFill"
+                 class="range-fill">
+            </div>
+
+            <div id="actualMarker"
+                 class="range-marker">
+            </div>
+
+            <div id="predictedMarker"
+                 class="range-marker predicted">
+            </div>
+
+          </div>
+
+
+          <div class="range-labels">
+
+            <span>
+              MAPIE 90% prediction interval
+            </span>
+
+            <strong id="intervalWidth">
+              —
+            </strong>
+
+          </div>
+
+        </article>
+
+
+        <article class="panel model-note">
+
+          <span class="panel-kicker">
+            MODEL INTERPRETATION
+          </span>
+
+          <h3>
+            Prediction feeds the decision layer
+          </h3>
+
+          <p>
+            GreenCloudOps uses workload prediction and uncertainty
+            as context signals. Resource recommendations are selected
+            through CA-SPTS rather than by the prediction model alone.
+          </p>
+
+          <div class="mini-stat">
+
+            <span>
+              Prediction observations
+            </span>
+
+            <strong id="predictionCount">
+              —
+            </strong>
+
+          </div>
+
+        </article>
+
+      </div>
+
+    </section>
+
+
+    <!-- CA-SPTS -->
+
+    <section id="optimization"
+             class="section">
+
+      <div class="section-heading">
+
+        <div>
+
+          <span class="section-kicker">
+            03 / OPTIMIZATION
+          </span>
+
+          <h2>
+            CA-SPTS Decision Engine
+          </h2>
+
+        </div>
+
+        <span class="subtle-badge">
+          Context-Adaptive
+        </span>
+
+      </div>
+
+
+      <div class="optimization-grid">
+
+
+        <article class="panel">
+
+          <div class="panel-header">
+
+            <div>
+
+              <span class="panel-kicker">
+                OBJECTIVE BALANCE
+              </span>
+
+              <h3>
+                Latest Score Components
+              </h3>
+
+            </div>
+
+          </div>
+
+          <div id="objectiveBars"
+               class="objective-list">
+          </div>
+
+        </article>
+
+
+        <article class="panel">
+
+          <div class="panel-header">
+
+            <div>
+
+              <span class="panel-kicker">
+                CONTEXT WEIGHTS
+              </span>
+
+              <h3>
+                Active Decision Weights
+              </h3>
+
+            </div>
+
+          </div>
+
+          <div id="weightBars"
+               class="objective-list">
+          </div>
+
+        </article>
+
+
+        <article class="panel">
+
+          <div class="panel-header">
+
+            <div>
+
+              <span class="panel-kicker">
+                ALLOCATION STRATEGIES
+              </span>
+
+              <h3>
+                Candidate Distribution
+              </h3>
+
+            </div>
+
+            <strong id="recommendationCount">
+              —
+            </strong>
+
+          </div>
+
+          <div id="candidateBars"
+               class="bar-list">
+          </div>
+
+        </article>
+
+      </div>
+
+
+      <div class="method-strip">
+
+        <div>
+          <strong>Performance</strong>
+          <span>Resource adequacy proxy</span>
+        </div>
+
+        <div>
+          <strong>Energy</strong>
+          <span>Kepler signal layer</span>
+        </div>
+
+        <div>
+          <strong>Cost</strong>
+          <span>Allocation efficiency proxy</span>
+        </div>
+
+        <div>
+          <strong>Reliability</strong>
+          <span>Failure-aware headroom</span>
+        </div>
+
+      </div>
+
+    </section>
+
+
+    <!-- COMPARISON -->
+
+    <section id="comparison"
+             class="section">
+
+      <div class="section-heading">
+
+        <div>
+
+          <span class="section-kicker">
+            04 / EVALUATION
+          </span>
+
+          <h2>
+            Static-SPTS Comparison
+          </h2>
+
+        </div>
+
+        <span class="subtle-badge">
+          Fixed vs Context-Adaptive
+        </span>
+
+      </div>
+
+
+      <div class="comparison-grid">
+
+
+        <article class="panel comparison-hero">
+
+          <span class="panel-kicker">
+            DECISION CHANGE RATE
+          </span>
+
+          <strong id="changeRate">
+            —
+          </strong>
+
+          <p>
+            of matched observations received a different
+            candidate or allocation under CA-SPTS.
+          </p>
+
+        </article>
+
+
+        <article class="panel compare-stat">
+
+          <span>Matched observations</span>
+
+          <strong id="matchedObs">—</strong>
+
+          <small>
+            Same evaluation observations
+          </small>
+
+        </article>
+
+
+        <article class="panel compare-stat">
+
+          <span>Same candidate</span>
+
+          <strong id="sameCandidate">—</strong>
+
+          <small>
+            CA-SPTS and Static-SPTS
+          </small>
+
+        </article>
+
+
+        <article class="panel compare-stat">
+
+          <span>Different candidate</span>
+
+          <strong id="differentCandidate">—</strong>
+
+          <small>
+            Context-driven decisions
+          </small>
+
+        </article>
+
+      </div>
+
+
+      <article class="panel cpu-compare">
+
+        <div class="panel-header">
+
+          <div>
+
+            <span class="panel-kicker">
+              MEAN SELECTED ALLOCATION
+            </span>
+
+            <h3>
+              CPU Recommendation Comparison
+            </h3>
+
+          </div>
+
+          <span class="comparison-delta"
+                id="cpuDelta">
+            —
+          </span>
+
+        </div>
+
+
+        <div class="compare-bars">
+
+          <div class="compare-row">
+
+            <div>
+              <span>Static-SPTS</span>
+              <strong id="staticCpu">—</strong>
+            </div>
+
+            <div class="big-bar">
+              <i id="staticBar"></i>
+            </div>
+
+          </div>
+
+
+          <div class="compare-row">
+
+            <div>
+              <span>CA-SPTS</span>
+              <strong id="caCpu">—</strong>
+            </div>
+
+            <div class="big-bar">
+              <i id="caBar"></i>
+            </div>
+
+          </div>
+
+        </div>
+
+
+        <p class="method-note">
+          The comparison uses the same candidate set and objective
+          definitions while comparing fixed and context-adaptive
+          weighting.
+        </p>
+
+      </article>
+
+    </section>
+
+
+    <!-- EXPLAINABILITY -->
+
+    <section id="explainability"
+             class="section">
+
+      <div class="section-heading">
+
+        <div>
+
+          <span class="section-kicker">
+            05 / EXPLAINABILITY
+          </span>
+
+          <h2>
+            Explainable Prediction
+          </h2>
+
+        </div>
+
+        <span class="subtle-badge">
+          SHAP + DiCE
+        </span>
+
+      </div>
+
+
+      <div class="explain-grid">
+
+
+        <article class="panel">
+
+          <div class="panel-header">
+
+            <div>
+
+              <span class="panel-kicker">
+                GLOBAL FEATURE INFLUENCE
+              </span>
+
+              <h3>
+                SHAP Feature Importance
+              </h3>
+
+            </div>
+
+          </div>
+
+          <div id="shapBars"
+               class="shap-list">
+          </div>
+
+        </article>
+
+
+        <article class="panel">
+
+          <div class="panel-header">
+
+            <div>
+
+              <span class="panel-kicker">
+                COUNTERFACTUAL ANALYSIS
+              </span>
+
+              <h3>
+                DiCE Example
+              </h3>
+
+            </div>
+
+          </div>
+
+
+          <div class="cf-summary">
+
+            <div>
+
+              <span>
+                Original prediction
+              </span>
+
+              <strong id="diceOriginal">
+                —
+              </strong>
+
+            </div>
+
+            <div>
+
+              <span>
+                Target direction
+              </span>
+
+              <strong>
+                Lower CPU
+              </strong>
+
+            </div>
+
+          </div>
+
+
+          <div id="diceTable"
+               class="cf-table">
+          </div>
+
+
+          <p class="method-note">
+            DiCE explains changes to the prediction layer;
+            it does not directly prove a deployed resource
+            change would produce the same outcome.
+          </p>
+
+        </article>
+
+      </div>
+
+    </section>
+
+
+    <!-- APPROVAL -->
+
+    <section id="approval"
+             class="section">
+
+      <div class="section-heading">
+
+        <div>
+
+          <span class="section-kicker">
+            06 / GOVERNANCE
+          </span>
+
+          <h2>
+            Recommendation Approval
+          </h2>
+
+        </div>
+
+        <span class="manual-badge">
+          MANUAL CONTROL
+        </span>
+
+      </div>
+
+
+      <article class="approval-card">
+
+        <div class="approval-icon">
+          ✓
+        </div>
+
+        <div class="approval-copy">
+
+          <span class="panel-kicker">
+            PENDING REVIEW
+          </span>
+
+          <h3>
+            Recommendation ready for operator approval
+          </h3>
+
+          <p>
+            GreenCloudOps separates recommendation generation
+            from deployment. This prototype does not automatically
+            mutate Kubernetes resources.
+          </p>
+
+        </div>
+
+        <button id="approveBtn"
+                class="approve-button">
+
+          Approve Recommendation
+
+        </button>
+
+      </article>
+
+
+      <div id="approvalMessage"
+           class="approval-message hidden">
+      </div>
+
+    </section>
+
+
+    <footer class="footer">
+
+      <span>
+        GreenCloudOps • Explainable AIOps for Sustainable Kubernetes
+      </span>
+
+      <span>
+        Experiment-backed prototype • No automatic deployment
+      </span>
+
+    </footer>
+
+  </main>
+
+</div>
+
+
+<script src="/dashboard/app.js"></script>
+
+</body>
+</html>

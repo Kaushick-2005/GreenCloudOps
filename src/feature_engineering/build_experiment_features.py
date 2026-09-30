@@ -203,23 +203,23 @@ def build_features():
     # Keep only rows with valid workload metrics
     # -----------------------------------------------------
 
-    before = len(features)
+    # -----------------------------------------------------
+    # Preserve every timestamp
+    #
+    # Keep observations with missing workload measurements.
+    # Model preparation will handle missing input features
+    # without removing timestamps before target alignment.
+    # -----------------------------------------------------
 
-    features = features.dropna(
-        subset=[
-            "Throughput_RPS",
-            "Latency_ms",
-            "Failure_Rate_pct",
-        ]
-    ).reset_index(drop=True)
-
-    removed = before - len(features)
-
+    print("\nMissing values before saving:")
     print(
-        f"\nRemoved {removed} rows "
-        f"with unavailable interval workload metrics."
+        features.isna().sum()[lambda s: s > 0].to_string()
     )
 
+    print(
+        f"\nPreserving all {len(features)} timestamp-level "
+        "observations."
+    )
     # -----------------------------------------------------
     # Save
     # -----------------------------------------------------

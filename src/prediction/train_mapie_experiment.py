@@ -437,6 +437,22 @@ def main():
         actual_values,
         predictions
     )
+        # Persistence baseline: next CPU demand = current CPU demand
+    persistence_predictions = (
+        X_test["total_cpu_m"].to_numpy()
+    )
+
+    persistence_mae = mean_absolute_error(
+        actual_values,
+        persistence_predictions
+    )
+
+    persistence_rmse = np.sqrt(
+        mean_squared_error(
+            actual_values,
+            persistence_predictions
+        )
+    )
 
     rmse = np.sqrt(
         mean_squared_error(
@@ -525,6 +541,15 @@ def main():
 
     print(
         f"R²:                        {r2:.4f}"
+    )
+
+    print()
+    print("Persistence Baseline (same test observations)")
+    print(
+        f"MAE:                       {persistence_mae:.4f} m"
+    )
+    print(
+        f"RMSE:                      {persistence_rmse:.4f} m"
     )
 
     print(

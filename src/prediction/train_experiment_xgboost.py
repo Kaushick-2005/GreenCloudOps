@@ -1,10 +1,19 @@
+
 import os
 import pandas as pd
 import numpy as np
 
 from xgboost import XGBRegressor
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.metrics import (
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score,
+)
 
+
+# ======================================================
+# FILE PATHS
+# ======================================================
 
 INPUT_FILE = (
     "datasets/features/"
@@ -23,6 +32,10 @@ PREDICTION_FILE = (
 
 TEST_SIZE = 0.20
 
+
+# ======================================================
+# FEATURES AND TARGET
+# ======================================================
 
 FEATURE_COLUMNS = [
     "total_cpu_m",
@@ -44,6 +57,28 @@ FEATURE_COLUMNS = [
 TARGET = "target_cpu_next"
 
 
+# ======================================================
+# METRIC HELPER
+# ======================================================
+
+def calculate_metrics(actual, predicted):
+    """Calculate regression metrics for a prediction series."""
+
+    mae = mean_absolute_error(actual, predicted)
+
+    rmse = np.sqrt(
+        mean_squared_error(actual, predicted)
+    )
+
+    r2 = r2_score(actual, predicted)
+
+    return mae, rmse, r2
+
+
+# ======================================================
+# MAIN
+# ======================================================
+
 def main():
 
     print("=" * 70)
@@ -51,35 +86,85 @@ def main():
     print("=" * 70)
 
     # --------------------------------------------------
-    # Load dataset
+    # 1. Load and validate dataset
     # --------------------------------------------------
 
     df = pd.read_csv(INPUT_FILE)
+
+    required_columns = (
+        ["Timestamp", TARGET] + FEATURE_COLUMNS
+    )
+
+    missing_columns = [
+        column
+        for column in required_columns
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            f"Missing required columns: {missing_columns}"
+        )
 
     df["Timestamp"] = pd.to_datetime(
         df["Timestamp"]
     )
 
-    df = df.sort_values(
-        "Timestamp"
-    ).reset_index(drop=True)
+    df = (
+        df.sort_values("Timestamp")
+        .reset_index(drop=True)
+    )
+
+    if df.empty:
+        raise ValueError("The input dataset is empty.")
+
+    if df[required_columns].isnull().any().any():
+        missing_counts = (
+            df[required_columns]
+            .isnull()
+            .sum()
+        )
+
+        missing_counts = missing_counts[
+            missing_counts > 0
+        ]
+
+        raise ValueError(
+            "Missing values found in model columns:\n"
+            f"{missing_counts.to_string()}"
+        )
+
+    if not np.isfinite(
+        df[FEATURE_COLUMNS + [TARGET]].to_numpy(
+            dtype=float
+        )
+    ).all():
+        raise ValueError(
+            "Non-finite values found in features or target."
+        )
 
     print(f"\nDataset shape: {df.shape}")
+    print(
+        "Time interval: predict CPU usage at the next "
+        "valid observation."
+    )
 
     # --------------------------------------------------
-    # Prepare X and y
-    # --------------------------------------------------
-
-    X = df[FEATURE_COLUMNS]
-    y = df[TARGET]
-
-    # --------------------------------------------------
-    # Chronological train/test split
+    # 2. Chronological train/test split
     # --------------------------------------------------
 
     split_index = int(
         len(df) * (1 - TEST_SIZE)
     )
+
+    if split_index <= 0 or split_index >= len(df):
+        raise ValueError(
+            "Insufficient samples for the requested "
+            "train/test split."
+        )
+
+    X = df[FEATURE_COLUMNS]
+    y = df[TARGET]
 
     X_train = X.iloc[:split_index]
     X_test = X.iloc[split_index:]
@@ -91,24 +176,33 @@ def main():
         split_index:
     ]
 
+    # Persistence baseline:
+    # predict next CPU usage as current CPU usage.
+    persistence_predictions = (
+        df["total_cpu_m"]
+        .iloc[split_index:]
+        .to_numpy()
+    )
+
     print("\nChronological split:")
     print(f"Training samples: {len(X_train)}")
     print(f"Testing samples:  {len(X_test)}")
 
     print(
-        f"\nTraining period:"
-        f"\n  {df['Timestamp'].iloc[0]}"
-        f"\n  {df['Timestamp'].iloc[split_index - 1]}"
+        "\nTraining period:"
+        f"\n  Start: {df['Timestamp'].iloc[0]}"
+        f"\n  End:   "
+        f"{df['Timestamp'].iloc[split_index - 1]}"
     )
 
     print(
-        f"\nTesting period:"
-        f"\n  {df['Timestamp'].iloc[split_index]}"
-        f"\n  {df['Timestamp'].iloc[-1]}"
+        "\nTesting period:"
+        f"\n  Start: {df['Timestamp'].iloc[split_index]}"
+        f"\n  End:   {df['Timestamp'].iloc[-1]}"
     )
 
     # --------------------------------------------------
-    # XGBoost model
+    # 3. Train XGBoost model
     # --------------------------------------------------
 
     model = XGBRegressor(
@@ -130,34 +224,33 @@ def main():
     )
 
     # --------------------------------------------------
-    # Prediction
+    # 4. Generate predictions
     # --------------------------------------------------
 
     predictions = model.predict(X_test)
 
     # --------------------------------------------------
-    # Metrics
+    # 5. Evaluate XGBoost
     # --------------------------------------------------
 
-    mae = mean_absolute_error(
+    xgb_mae, xgb_rmse, xgb_r2 = calculate_metrics(
         y_test,
         predictions,
     )
 
-    rmse = np.sqrt(
-        mean_squared_error(
+    # --------------------------------------------------
+    # 6. Evaluate persistence baseline
+    # --------------------------------------------------
+
+    persistence_mae, persistence_rmse, persistence_r2 = (
+        calculate_metrics(
             y_test,
-            predictions,
+            persistence_predictions,
         )
     )
 
-    r2 = r2_score(
-        y_test,
-        predictions,
-    )
-
     # --------------------------------------------------
-    # Save model
+    # 7. Save trained model
     # --------------------------------------------------
 
     os.makedirs(
@@ -165,28 +258,33 @@ def main():
         exist_ok=True,
     )
 
-    model.save_model(
-        MODEL_FILE
-    )
+    model.save_model(MODEL_FILE)
 
     # --------------------------------------------------
-    # Save predictions
+    # 8. Save predictions from the same test set
     # --------------------------------------------------
+
+    prediction_df = pd.DataFrame(
+        {
+            "Timestamp": test_timestamps.to_numpy(),
+            "Actual_CPU_m": y_test.to_numpy(),
+            "Persistence_Predicted_CPU_m": (
+                persistence_predictions
+            ),
+            "Predicted_CPU_m": predictions,
+            "Absolute_Error_m": np.abs(
+                y_test.to_numpy() - predictions
+            ),
+            "Persistence_Absolute_Error_m": np.abs(
+                y_test.to_numpy()
+                - persistence_predictions
+            ),
+        }
+    )
 
     os.makedirs(
         os.path.dirname(PREDICTION_FILE),
         exist_ok=True,
-    )
-
-    prediction_df = pd.DataFrame(
-        {
-            "Timestamp": test_timestamps.values,
-            "Actual_CPU_m": y_test.values,
-            "Predicted_CPU_m": predictions,
-            "Absolute_Error_m": np.abs(
-                y_test.values - predictions
-            ),
-        }
     )
 
     prediction_df.to_csv(
@@ -195,7 +293,7 @@ def main():
     )
 
     # --------------------------------------------------
-    # Feature importance
+    # 9. Feature importance
     # --------------------------------------------------
 
     importance = pd.DataFrame(
@@ -208,34 +306,66 @@ def main():
         ascending=False,
     )
 
+    # --------------------------------------------------
+    # 10. Display results
+    # --------------------------------------------------
+
     print("\n" + "=" * 70)
     print("XGBOOST RESULTS")
     print("=" * 70)
 
+    print(f"\nMAE :  {xgb_mae:.4f} m")
+    print(f"RMSE:  {xgb_rmse:.4f} m")
+    print(f"R²  :  {xgb_r2:.4f}")
+
+    print("\n" + "=" * 70)
+    print("PERSISTENCE BASELINE RESULTS")
+    print("=" * 70)
+
+    print(f"\nMAE :  {persistence_mae:.4f} m")
+    print(f"RMSE:  {persistence_rmse:.4f} m")
+    print(f"R²  :  {persistence_r2:.4f}")
+
+    print("\n" + "=" * 70)
+    print("COMPARISON")
+    print("=" * 70)
+
     print(
-        f"\nMAE :  {mae:.4f} m"
+        "\nMAE difference (Persistence - XGBoost): "
+        f"{persistence_mae - xgb_mae:.4f} m"
     )
 
     print(
-        f"RMSE:  {rmse:.4f} m"
+        "RMSE difference (Persistence - XGBoost): "
+        f"{persistence_rmse - xgb_rmse:.4f} m"
     )
 
-    print(
-        f"R²  :  {r2:.4f}"
-    )
+    if xgb_mae < persistence_mae:
+        print(
+            "\nXGBoost achieved lower MAE than "
+            "the persistence baseline."
+        )
+    elif xgb_mae > persistence_mae:
+        print(
+            "\nPersistence achieved lower MAE than "
+            "XGBoost. The predictive model needs "
+            "further investigation."
+        )
+    else:
+        print(
+            "\nXGBoost and persistence have equal MAE."
+        )
 
     print("\nFeature importance:")
 
     print(
-        importance.to_string(
-            index=False
-        )
+        importance.to_string(index=False)
     )
 
-    print("\nModel:")
+    print("\nSaved model:")
     print(MODEL_FILE)
 
-    print("\nPredictions:")
+    print("\nSaved predictions:")
     print(PREDICTION_FILE)
 
     print("\n" + "=" * 70)

@@ -12,10 +12,7 @@ OUTPUT_FILE = (
     "online_boutique_cpu_prediction_dataset.csv"
 )
 
-
-# Features available at time t.
-# Do NOT include Phase, configured workload values,
-# latency, cumulative counters, or synthetic power.
+# Prediction inputs available at time t.
 FEATURE_COLUMNS = [
     "total_cpu_m",
     "avg_cpu_m",
@@ -33,139 +30,86 @@ FEATURE_COLUMNS = [
     "throughput_rolling_mean_3",
 ]
 
+# The experiment samples approximately every 10.5 seconds.
+# Reject targets across gaps and experiment-phase boundaries.
+MAX_TARGET_GAP_SECONDS = 15.0
+
 
 def main():
-
     print("=" * 70)
     print("GreenCloudOps Model Dataset Preparation")
     print("=" * 70)
 
-    # --------------------------------------------------
-    # Load feature dataset
-    # --------------------------------------------------
-
     df = pd.read_csv(INPUT_FILE)
+    df["Timestamp"] = pd.to_datetime(df["Timestamp"])
+    df = df.sort_values("Timestamp").reset_index(drop=True)
 
     print(f"\nInput shape: {df.shape}")
 
-    # --------------------------------------------------
-    # Parse and sort chronologically
-    # --------------------------------------------------
+    # Create target alignment BEFORE dropping any rows.
+    df["Next_timestamp"] = df["Timestamp"].shift(-1)
+    df["Next_phase"] = df["Phase"].shift(-1)
+    df["target_cpu_next"] = df["total_cpu_m"].shift(-1)
 
-    df["Timestamp"] = pd.to_datetime(df["Timestamp"])
+    df["target_gap_seconds"] = (
+        df["Next_timestamp"] - df["Timestamp"]
+    ).dt.total_seconds()
 
-    df = df.sort_values(
-        "Timestamp"
-    ).reset_index(drop=True)
-
-    # --------------------------------------------------
-    # Create next-step CPU target
-    # --------------------------------------------------
-
-    df["target_cpu_next"] = (
-        df["total_cpu_m"].shift(-1)
+    # Only predict the immediate next observation within
+    # the same experimental phase and expected sampling gap.
+    valid_alignment = (
+        df["Next_timestamp"].notna()
+        & df["target_cpu_next"].notna()
+        & df["Phase"].eq(df["Next_phase"])
+        & df["target_gap_seconds"].le(
+            MAX_TARGET_GAP_SECONDS
+        )
+        & df["target_gap_seconds"].gt(0)
     )
 
-    # --------------------------------------------------
-    # Keep only required columns
-    # --------------------------------------------------
+    aligned = df.loc[valid_alignment].copy()
 
-    model_df = df[
+    print(
+        "\nRows excluded because the next observation was "
+        "missing, too far away, or in another phase:",
+        int((~valid_alignment).sum()),
+    )
+
+    model_df = aligned[
         ["Timestamp"] + FEATURE_COLUMNS + ["target_cpu_next"]
     ].copy()
 
-    # --------------------------------------------------
-    # Remove rows with unavailable model values
-    # --------------------------------------------------
-
     before = len(model_df)
 
+    # Drop incomplete INPUT features only after target alignment.
     model_df = model_df.dropna(
         subset=FEATURE_COLUMNS + ["target_cpu_next"]
     ).reset_index(drop=True)
 
-    removed = before - len(model_df)
+    print("Rows removed for missing model features:", before - len(model_df))
 
-    print(
-        f"\nRemoved {removed} rows "
-        "with unavailable model features/target."
-    )
-
-    # --------------------------------------------------
-    # Save
-    # --------------------------------------------------
-
-    os.makedirs(
-        os.path.dirname(OUTPUT_FILE),
-        exist_ok=True,
-    )
-
-    model_df.to_csv(
-        OUTPUT_FILE,
-        index=False,
-    )
-
-    # --------------------------------------------------
-    # Report
-    # --------------------------------------------------
+    os.makedirs(os.path.dirname(OUTPUT_FILE), exist_ok=True)
+    model_df.to_csv(OUTPUT_FILE, index=False)
 
     print("\nMODEL DATASET")
     print("-" * 70)
-
-    print(
-        f"Shape: {model_df.shape}"
-    )
-
-    print(
-        f"Output: {OUTPUT_FILE}"
-    )
-
-    print("\nFeatures:")
-
-    for feature in FEATURE_COLUMNS:
-        print(f"  - {feature}")
-
-    print("\nTarget:")
-    print("  - target_cpu_next")
+    print("Shape:", model_df.shape)
+    print("Output:", OUTPUT_FILE)
 
     print("\nMissing values:")
-
-    print(
-        model_df.isna()
-        .sum()
-        .to_string()
-    )
+    print(model_df.isna().sum().to_string())
 
     print("\nTime range:")
+    print("Start:", model_df["Timestamp"].min())
+    print("End:  ", model_df["Timestamp"].max())
 
+    print("\nFirst 10 rows:")
     print(
-        "Start:",
-        model_df["Timestamp"].min()
-    )
-
-    print(
-        "End:  ",
-        model_df["Timestamp"].max()
-    )
-
-    print("\nFirst 5 rows:")
-
-    print(
-        model_df.head().to_string(
-            index=False
-        )
-    )
-
-    print("\nLast 5 rows:")
-
-    print(
-        model_df.tail().to_string(
-            index=False
-        )
+        model_df.head(10).to_string(index=False)
     )
 
     print("\n" + "=" * 70)
-    print("MODEL DATASET CREATED SUCCESSFULLY")
+    print("MODEL DATASET CREATED")
     print("=" * 70)
 
 
