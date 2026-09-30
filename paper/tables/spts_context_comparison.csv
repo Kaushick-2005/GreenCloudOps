@@ -1,0 +1,5 @@
+context,observations,decision_changes,cpu_changes,static_mean_cpu_m,ca_mean_cpu_m,decision_change_pct,mean_cpu_difference_m
+normal,118,0,0,81.2712,81.2712,0.0000,0.0000
+traffic_spike,54,25,25,177.4074,188.1481,46.2963,10.7407
+low_utilization,45,7,7,50.2222,48.6667,15.5556,-1.5556
+high_sla_risk,3,2,2,146.6667,163.3333,66.6667,16.6667
