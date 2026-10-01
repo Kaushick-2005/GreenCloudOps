@@ -1,0 +1,854 @@
+
+import os
+import numpy as np
+import pandas as pd
+import dice_ml
+from dice_ml import Dice
+from xgboost import XGBRegressor
+
+
+# ============================================================
+# GreenCloudOps - DiCE Counterfactual Explainability
+# ============================================================
+
+INPUT_FILE = (
+    "datasets/features/"
+    "online_boutique_cpu_prediction_dataset.csv"
+)
+
+EXPERIMENT_FEATURES_FILE = (
+    "datasets/features/"
+    "online_boutique_experiment_features.csv"
+)
+
+MODEL_FILE = (
+    "models/trained/"
+    "experiment_xgboost_cpu_predictor.json"
+)
+
+OUTPUT_FILE = (
+    "models/dice/"
+    "counterfactual_explanation.csv"
+)
+
+SUMMARY_FILE = (
+    "models/dice/"
+    "counterfactual_summary.csv"
+)
+
+FEATURE_COLUMNS = [
+    "total_cpu_m",
+    "avg_cpu_m",
+    "max_cpu_m",
+    "total_memory_mi",
+    "avg_memory_mi",
+    "max_memory_mi",
+    "active_pods",
+    "Throughput_RPS",
+    "cpu_change_m",
+    "memory_change_mi",
+    "throughput_change_rps",
+    "cpu_rolling_mean_3",
+    "cpu_rolling_std_3",
+    "throughput_rolling_mean_3",
+]
+
+TARGET = "target_cpu_next"
+
+TEST_SIZE = 0.20
+RANDOM_SEED = 42
+TOTAL_COUNTERFACTUALS = 3
+
+# Initial diagnostic tolerances.
+# These are engineering checks, not universal physical laws.
+CPU_AGGREGATION_RTOL = 0.05
+CPU_AGGREGATION_ATOL_M = 1.0
+
+MEMORY_AGGREGATION_RTOL = 0.05
+MEMORY_AGGREGATION_ATOL_MI = 1.0
+
+# This explanation is advisory and does not deploy changes.
+COUNTERFACTUAL_INTERPRETATION = (
+    "Model counterfactual; not a validated "
+    "Kubernetes resource intervention"
+)
+
+
+# ============================================================
+# 1. Input validation
+# ============================================================
+
+def validate_input_data(df):
+    """Validate the input schema, timestamps, and numeric data."""
+
+    required_columns = [
+        "Timestamp",
+        TARGET,
+        *FEATURE_COLUMNS,
+    ]
+
+    missing_columns = sorted(
+        set(required_columns) - set(df.columns)
+    )
+
+    if missing_columns:
+        raise ValueError(
+            "Input dataset is missing columns: "
+            f"{missing_columns}"
+        )
+
+    if df.empty:
+        raise ValueError("Input dataset is empty.")
+
+    df = df.copy()
+
+    df["Timestamp"] = pd.to_datetime(
+        df["Timestamp"],
+        errors="raise",
+    )
+
+    if df["Timestamp"].isna().any():
+        raise ValueError(
+            "Timestamp contains missing values."
+        )
+
+    df = (
+        df.sort_values("Timestamp")
+        .reset_index(drop=True)
+    )
+
+    if df["Timestamp"].duplicated().any():
+        raise ValueError(
+            "Duplicate timestamps found in the model dataset."
+        )
+
+    numeric_columns = [
+        *FEATURE_COLUMNS,
+        TARGET,
+    ]
+
+    df[numeric_columns] = df[numeric_columns].apply(
+        pd.to_numeric,
+        errors="coerce",
+    )
+
+    numeric_values = df[numeric_columns].to_numpy(
+        dtype=float
+    )
+
+    if not np.isfinite(numeric_values).all():
+        raise ValueError(
+            "Input features or target contain missing "
+            "or non-finite numeric values."
+        )
+
+    if (df["active_pods"] <= 0).any():
+        raise ValueError(
+            "active_pods must be greater than zero."
+        )
+
+    return df
+
+
+# ============================================================
+# 2. Counterfactual plausibility checks
+# ============================================================
+
+def validate_counterfactual(row):
+    """
+    Check basic aggregate consistency for a counterfactual.
+
+    These checks do not establish temporal consistency,
+    causal validity, or operational feasibility.
+    """
+
+    total_cpu = float(row["total_cpu_m"])
+    average_cpu = float(row["avg_cpu_m"])
+    maximum_cpu = float(row["max_cpu_m"])
+    active_pods = float(row["active_pods"])
+
+    total_memory = float(row["total_memory_mi"])
+    average_memory = float(row["avg_memory_mi"])
+    maximum_memory = float(row["max_memory_mi"])
+
+    pod_count_valid = bool(
+        np.isfinite(active_pods)
+        and active_pods > 0
+        and np.isclose(
+            active_pods,
+            round(active_pods),
+        )
+    )
+
+    if pod_count_valid:
+        expected_average_cpu = (
+            total_cpu / active_pods
+        )
+
+        expected_average_memory = (
+            total_memory / active_pods
+        )
+    else:
+        expected_average_cpu = np.nan
+        expected_average_memory = np.nan
+
+    cpu_consistent = bool(
+        pod_count_valid
+        and np.isfinite(
+            [
+                total_cpu,
+                average_cpu,
+                maximum_cpu,
+            ]
+        ).all()
+        and total_cpu >= 0
+        and average_cpu >= 0
+        and maximum_cpu >= 0
+        and maximum_cpu <= total_cpu + 1e-6
+        and average_cpu <= maximum_cpu + 1e-6
+        and np.isclose(
+            average_cpu,
+            expected_average_cpu,
+            rtol=CPU_AGGREGATION_RTOL,
+            atol=CPU_AGGREGATION_ATOL_M,
+        )
+    )
+
+    memory_consistent = bool(
+        pod_count_valid
+        and np.isfinite(
+            [
+                total_memory,
+                average_memory,
+                maximum_memory,
+            ]
+        ).all()
+        and total_memory >= 0
+        and average_memory >= 0
+        and maximum_memory >= 0
+        and maximum_memory <= total_memory + 1e-6
+        and average_memory <= maximum_memory + 1e-6
+        and np.isclose(
+            average_memory,
+            expected_average_memory,
+            rtol=MEMORY_AGGREGATION_RTOL,
+            atol=MEMORY_AGGREGATION_ATOL_MI,
+        )
+    )
+
+    aggregate_pass = bool(
+        pod_count_valid
+        and cpu_consistent
+        and memory_consistent
+    )
+
+    return {
+        "Pod_Count_Valid": pod_count_valid,
+        "CPU_Aggregation_Consistent": cpu_consistent,
+        "Memory_Aggregation_Consistent": memory_consistent,
+        "Aggregate_Plausibility_Pass": aggregate_pass,
+        "Expected_Avg_CPU_m": expected_average_cpu,
+        "Expected_Avg_Memory_Mi": expected_average_memory,
+    }
+
+
+def check_feature_ranges(row, permitted_range):
+    """
+    Check whether generated features remain within
+    their individual training-data ranges.
+
+    This does not check whether their joint combination
+    is realistic.
+    """
+
+    violations = []
+
+    for feature in FEATURE_COLUMNS:
+        value = float(row[feature])
+
+        lower, upper = permitted_range[feature]
+
+        if (
+            not np.isfinite(value)
+            or value < lower - 1e-6
+            or value > upper + 1e-6
+        ):
+            violations.append(feature)
+
+    return {
+        "Training_Feature_Ranges_Pass": (
+            len(violations) == 0
+        ),
+        "Training_Range_Violations": ";".join(
+            violations
+        ),
+    }
+
+
+
+def validate_temporal_features(row, previous_two):
+    """Check temporal features against two fixed prior observations."""
+
+    if previous_two is None or len(previous_two) != 2:
+        return {
+            "Temporal_Feature_Consistency_Pass": False,
+            "Temporal_Feature_Check_Status": "INSUFFICIENT_HISTORY",
+            "Temporal_Feature_Violations": "Two prior observations unavailable",
+        }
+
+    history = previous_two.sort_values("Timestamp")
+    cpu = history["total_cpu_m"].astype(float).tolist()
+    memory = history["total_memory_mi"].astype(float).tolist()
+    throughput = history["Throughput_RPS"].astype(float).tolist()
+
+    cpu.append(float(row["total_cpu_m"]))
+    memory.append(float(row["total_memory_mi"]))
+    throughput.append(float(row["Throughput_RPS"]))
+
+    expected = {
+        "cpu_change_m": cpu[2] - cpu[1],
+        "memory_change_mi": memory[2] - memory[1],
+        "throughput_change_rps": throughput[2] - throughput[1],
+        "cpu_rolling_mean_3": float(np.mean(cpu)),
+        "cpu_rolling_std_3": float(np.std(cpu, ddof=1)),
+        "throughput_rolling_mean_3": float(np.mean(throughput)),
+    }
+
+    violations = []
+    for feature, expected_value in expected.items():
+        actual_value = float(row[feature])
+        if not np.isfinite(actual_value) or not np.isclose(
+            actual_value, expected_value, rtol=1e-5, atol=1e-4
+        ):
+            violations.append(feature)
+
+    result = {
+        "Temporal_Feature_Consistency_Pass": not violations,
+        "Temporal_Feature_Check_Status": "CHECKED_FIXED_HISTORY",
+        "Temporal_Feature_Violations": ";".join(violations),
+    }
+    result.update({
+        f"Expected_{feature}": value
+        for feature, value in expected.items()
+    })
+    return result
+
+
+# ============================================================
+# 3. Main workflow
+# ============================================================
+
+def main():
+
+    print("=" * 72)
+    print("GreenCloudOps - DiCE Counterfactual Explainability")
+    print("=" * 72)
+
+    np.random.seed(RANDOM_SEED)
+
+    # --------------------------------------------------------
+    # Load and validate dataset
+    # --------------------------------------------------------
+
+    if not os.path.isfile(INPUT_FILE):
+        raise FileNotFoundError(
+            f"Input dataset not found: {INPUT_FILE}"
+        )
+
+    if not os.path.isfile(MODEL_FILE):
+        raise FileNotFoundError(
+            f"Trained model not found: {MODEL_FILE}"
+        )
+
+    df = pd.read_csv(INPUT_FILE)
+    df = validate_input_data(df)
+
+    if not os.path.isfile(EXPERIMENT_FEATURES_FILE):
+        raise FileNotFoundError(
+            f"Experiment feature history not found: "
+            f"{EXPERIMENT_FEATURES_FILE}"
+        )
+
+    history_df = pd.read_csv(EXPERIMENT_FEATURES_FILE)
+
+    required_history_columns = [
+        "Timestamp",
+        "Phase",
+        "total_cpu_m",
+        "total_memory_mi",
+        "Throughput_RPS",
+    ]
+
+    missing_history_columns = sorted(
+        set(required_history_columns) - set(history_df.columns)
+    )
+    if missing_history_columns:
+        raise ValueError(
+            "Experiment history is missing columns: "
+            f"{missing_history_columns}"
+        )
+
+    history_df["Timestamp"] = pd.to_datetime(
+        history_df["Timestamp"],
+        errors="raise",
+    )
+    history_df = history_df.sort_values(
+        "Timestamp"
+    ).reset_index(drop=True)
+
+
+    print(f"\nDataset samples: {len(df)}")
+    print(f"Input dataset: {INPUT_FILE}")
+
+    # --------------------------------------------------------
+    # Chronological train/test split
+    # --------------------------------------------------------
+
+    split_index = int(
+        len(df) * (1 - TEST_SIZE)
+    )
+
+    if split_index <= 0 or split_index >= len(df):
+        raise ValueError(
+            "Insufficient data for the chronological "
+            "train/test split."
+        )
+
+    X = df[FEATURE_COLUMNS]
+
+    X_train = X.iloc[:split_index].copy()
+    X_test = X.iloc[split_index:].copy()
+
+    if X_train.empty or X_test.empty:
+        raise ValueError(
+            "Training or test split is empty."
+        )
+
+    print(f"Training samples: {len(X_train)}")
+    print(f"Test samples: {len(X_test)}")
+
+    # --------------------------------------------------------
+    # Load saved XGBoost model
+    # --------------------------------------------------------
+
+    model = XGBRegressor()
+    model.load_model(MODEL_FILE)
+
+    print("\nModel loaded:")
+    print(f"  {MODEL_FILE}")
+
+    # --------------------------------------------------------
+    # Prepare DiCE data interface
+    # --------------------------------------------------------
+
+    # Use model predictions as the outcome so DiCE explains
+    # the saved model's behaviour, not the observed target.
+    predicted_train = np.asarray(
+        model.predict(X_train),
+        dtype=float,
+    )
+
+    if not np.isfinite(predicted_train).all():
+        raise ValueError(
+            "The model produced non-finite training predictions."
+        )
+
+    dice_train = X_train.copy()
+    dice_train[TARGET] = predicted_train
+
+    data_interface = dice_ml.Data(
+        dataframe=dice_train,
+        continuous_features=FEATURE_COLUMNS,
+        outcome_name=TARGET,
+    )
+
+    model_interface = dice_ml.Model(
+        model=model,
+        backend="sklearn",
+        model_type="regressor",
+    )
+
+    exp = Dice(
+        data_interface,
+        model_interface,
+        method="random",
+    )
+
+    # --------------------------------------------------------
+    # Select representative test observation
+    # --------------------------------------------------------
+
+    test_instance = X_test.iloc[[0]].copy()
+
+    current_prediction = float(
+        model.predict(test_instance)[0]
+    )
+
+    if not np.isfinite(current_prediction):
+        raise ValueError(
+            "The model produced a non-finite test prediction."
+        )
+
+    original_row = test_instance.iloc[0]
+
+    test_timestamp = pd.Timestamp(
+        df.iloc[split_index]["Timestamp"]
+    )
+
+    timestamp_matches = history_df[
+        history_df["Timestamp"].eq(test_timestamp)
+    ]
+
+    if len(timestamp_matches) != 1:
+        raise ValueError(
+            "Expected exactly one experiment-history row for "
+            f"test timestamp {test_timestamp}; found "
+            f"{len(timestamp_matches)}."
+        )
+
+    test_phase = timestamp_matches.iloc[0]["Phase"]
+
+    phase_history = history_df[
+        history_df["Phase"].eq(test_phase)
+        & history_df["Timestamp"].lt(test_timestamp)
+    ].sort_values("Timestamp")
+
+    previous_two = phase_history.tail(2).copy()
+
+    if len(previous_two) != 2:
+        raise ValueError(
+            "Cannot run temporal checks: fewer than two preceding "
+            f"observations in phase {test_phase!r}."
+        )
+
+    print("\\nFixed-history temporal validation:")
+    print(f"  Timestamp: {test_timestamp}")
+    print(f"  Phase: {test_phase}")
+    print(f"  Previous observations: {len(previous_two)}")
+
+
+    # --------------------------------------------------------
+    # Define the desired prediction reduction
+    # --------------------------------------------------------
+
+    training_prediction_floor = float(
+        np.percentile(predicted_train, 20)
+    )
+
+    target_prediction = max(
+        current_prediction - 10.0,
+        training_prediction_floor,
+    )
+
+    # Ensure the requested target is below the current
+    # prediction when a reduction is possible.
+    if target_prediction >= current_prediction:
+        target_prediction = current_prediction - 1.0
+
+    print("\nOriginal predicted next-step CPU:")
+    print(f"  {current_prediction:.2f} m")
+
+    print("\nRequested counterfactual prediction:")
+    print(f"  <= {target_prediction:.2f} m")
+
+    # --------------------------------------------------------
+    # Define individual feature ranges from training data
+    # --------------------------------------------------------
+
+    permitted_range = {}
+
+    for feature in FEATURE_COLUMNS:
+        lower = float(X_train[feature].min())
+        upper = float(X_train[feature].max())
+
+        if not (
+            np.isfinite(lower)
+            and np.isfinite(upper)
+            and lower <= upper
+        ):
+            raise ValueError(
+                f"Invalid permitted range for {feature}."
+            )
+
+        permitted_range[feature] = [
+            lower,
+            upper,
+        ]
+
+    # --------------------------------------------------------
+    # Define desired prediction interval
+    # --------------------------------------------------------
+
+    predicted_lower = float(
+        np.percentile(predicted_train, 5)
+    )
+
+    predicted_upper = min(
+        target_prediction,
+        float(np.percentile(predicted_train, 40)),
+    )
+
+    # Fallback for a degenerate or unsuitable interval.
+    if predicted_upper <= predicted_lower:
+        predicted_lower = target_prediction - 20.0
+        predicted_upper = target_prediction
+
+    if predicted_upper >= current_prediction:
+        predicted_upper = current_prediction - 1.0
+
+    if predicted_lower >= predicted_upper:
+        predicted_lower = predicted_upper - 20.0
+
+    print(
+        "\nSearch prediction interval: "
+        f"[{predicted_lower:.2f}, "
+        f"{predicted_upper:.2f}] m"
+    )
+
+    # --------------------------------------------------------
+    # Generate counterfactuals
+    # --------------------------------------------------------
+
+    print("\nGenerating counterfactuals...")
+
+    counterfactuals = exp.generate_counterfactuals(
+        test_instance,
+        total_CFs=TOTAL_COUNTERFACTUALS,
+        desired_range=[
+            predicted_lower,
+            predicted_upper,
+        ],
+        permitted_range=permitted_range,
+        features_to_vary=FEATURE_COLUMNS,
+    )
+
+    # --------------------------------------------------------
+    # Extract generated counterfactuals
+    # --------------------------------------------------------
+
+    cf_df = counterfactuals.cf_examples_list[
+        0
+    ].final_cfs_df
+
+    if cf_df is None or cf_df.empty:
+        raise RuntimeError(
+            "DiCE did not generate any counterfactuals. "
+            "Inspect the target interval, data distribution, "
+            "and feature constraints."
+        )
+
+    missing_cf_features = sorted(
+        set(FEATURE_COLUMNS) - set(cf_df.columns)
+    )
+
+    if missing_cf_features:
+        raise ValueError(
+            "Generated counterfactuals are missing features: "
+            f"{missing_cf_features}"
+        )
+
+    cf_df = cf_df.copy()
+
+    # --------------------------------------------------------
+    # Evaluate counterfactuals
+    # --------------------------------------------------------
+
+    output_rows = []
+    summary_rows = []
+
+    for cf_number, (_, row) in enumerate(
+        cf_df.iterrows(),
+        start=1,
+    ):
+
+        counterfactual_input = pd.DataFrame(
+            [
+                row[FEATURE_COLUMNS].to_numpy(
+                    dtype=float
+                )
+            ],
+            columns=FEATURE_COLUMNS,
+        )
+
+        counterfactual_prediction = float(
+            model.predict(counterfactual_input)[0]
+        )
+
+        if not np.isfinite(counterfactual_prediction):
+            raise ValueError(
+                "The model produced a non-finite "
+                f"prediction for counterfactual {cf_number}."
+            )
+
+        prediction_reduction = (
+            current_prediction
+            - counterfactual_prediction
+        )
+
+        meets_target = bool(
+            predicted_lower
+            <= counterfactual_prediction
+            <= predicted_upper
+        )
+
+        plausibility = validate_counterfactual(row)
+
+        range_check = check_feature_ranges(
+            row,
+            permitted_range,
+        )
+
+        temporal_check = validate_temporal_features(
+            row,
+            previous_two,
+        )
+
+        # ----------------------------------------------------
+        # One-row-per-counterfactual summary
+        # ----------------------------------------------------
+
+        summary_rows.append(
+            {
+                "Counterfactual": cf_number,
+                "Original_Predicted_CPU_m":
+                    current_prediction,
+                "Counterfactual_Predicted_CPU_m":
+                    counterfactual_prediction,
+                "Predicted_CPU_Reduction_m":
+                    prediction_reduction,
+                "Meets_Requested_Prediction_Range":
+                    meets_target,
+                **plausibility,
+                **range_check,
+                **temporal_check,
+                "Interpretation":
+                    COUNTERFACTUAL_INTERPRETATION,
+            }
+        )
+
+        # ----------------------------------------------------
+        # One-row-per-feature detailed explanation
+        # ----------------------------------------------------
+
+        for feature in FEATURE_COLUMNS:
+
+            original_value = float(
+                original_row[feature]
+            )
+
+            counterfactual_value = float(
+                row[feature]
+            )
+
+            output_rows.append(
+                {
+                    "Counterfactual": cf_number,
+                    "Feature": feature,
+                    "Original_Value": original_value,
+                    "Counterfactual_Value":
+                        counterfactual_value,
+                    "Change": (
+                        counterfactual_value
+                        - original_value
+                    ),
+                    "Original_Predicted_CPU_m":
+                        current_prediction,
+                    "Counterfactual_Predicted_CPU_m":
+                        counterfactual_prediction,
+                    "Predicted_CPU_Reduction_m":
+                        prediction_reduction,
+                    "Meets_Requested_Prediction_Range":
+                        meets_target,
+                    **plausibility,
+                    **range_check,
+                    **temporal_check,
+                    "Interpretation":
+                        COUNTERFACTUAL_INTERPRETATION,
+                }
+            )
+
+    # --------------------------------------------------------
+    # Save output files
+    # --------------------------------------------------------
+
+    os.makedirs(
+        os.path.dirname(OUTPUT_FILE),
+        exist_ok=True,
+    )
+
+    output_df = pd.DataFrame(output_rows)
+    summary_df = pd.DataFrame(summary_rows)
+
+    output_df.to_csv(
+        OUTPUT_FILE,
+        index=False,
+    )
+
+    summary_df.to_csv(
+        SUMMARY_FILE,
+        index=False,
+    )
+
+    # --------------------------------------------------------
+    # Display results
+    # --------------------------------------------------------
+
+    print("\n" + "=" * 72)
+    print("DICE COUNTERFACTUAL RESULTS")
+    print("=" * 72)
+
+    print(
+        f"\nOriginal prediction: "
+        f"{current_prediction:.2f} m"
+    )
+
+    print(
+        f"Generated counterfactuals: "
+        f"{len(cf_df)}"
+    )
+
+    print("\nValidation summary:")
+
+    for _, result in summary_df.iterrows():
+
+        print(
+            f"  CF {int(result['Counterfactual'])}: "
+            f"prediction="
+            f"{result['Counterfactual_Predicted_CPU_m']:.2f} m, "
+            f"reduction="
+            f"{result['Predicted_CPU_Reduction_m']:.2f} m, "
+            f"target_met="
+            f"{result['Meets_Requested_Prediction_Range']}, "
+            f"cpu_consistent="
+            f"{result['CPU_Aggregation_Consistent']}, "
+            f"memory_consistent="
+            f"{result['Memory_Aggregation_Consistent']}, "
+            f"aggregate_pass="
+            f"{result['Aggregate_Plausibility_Pass']}, "
+            f"feature_ranges_pass="
+            f"{result['Training_Feature_Ranges_Pass']}"
+        )
+
+    print("\nSaved detailed explanations:")
+    print(f"  {OUTPUT_FILE}")
+
+    print("\nSaved counterfactual summary:")
+    print(f"  {SUMMARY_FILE}")
+
+    print(
+        "\nScientific interpretation:"
+        "\n  - These are model counterfactuals, not causal effects."
+        "\n  - Aggregate checks do not establish joint plausibility."
+        "\n  - Temporal feature consistency is not verified."
+        "\n  - CPU prediction reductions are not measured CPU savings."
+        "\n  - No energy savings, SLA improvements, or safe "
+        "Kubernetes settings are established by this script."
+    )
+
+    print("\n" + "=" * 72)
+    print("DICE EXPLAINABILITY COMPLETED")
+    print("=" * 72)
+
+
+if __name__ == "__main__":
+    main()

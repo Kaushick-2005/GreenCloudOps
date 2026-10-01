@@ -144,60 +144,70 @@ def build_features():
     )
 
     # -----------------------------------------------------
-    # Temporal changes
-    # -----------------------------------------------------
 
-    features["cpu_change_m"] = (
-        features["total_cpu_m"].diff()
-    )
-
-    features["memory_change_mi"] = (
-        features["total_memory_mi"].diff()
-    )
-
-    features["throughput_change_rps"] = (
-        features["Throughput_RPS"].diff()
-    )
-
-    features["latency_change_ms"] = (
-        features["Latency_ms"].diff()
-    )
-
-    features["power_change_w"] = (
-        features["power_w"].diff()
-    )
-
-    # -----------------------------------------------------
-    # Rolling features
+    # Temporal features
     #
-    # Three observations correspond to approximately
-    # 30 seconds because the experiment samples every
-    # 10 seconds.
+    # Calculate within each phase only. Differences require
+    # adjacent valid observations; rolling windows require
+    # all three observations to be valid.
     # -----------------------------------------------------
 
-    features["cpu_rolling_mean_3"] = (
-        features["total_cpu_m"]
-        .rolling(3)
-        .mean()
-    )
+    phase_group = features.groupby("Phase", sort=False)
 
-    features["cpu_rolling_std_3"] = (
-        features["total_cpu_m"]
-        .rolling(3)
-        .std()
-    )
+    difference_sources = {
+        "cpu_change_m": "total_cpu_m",
+        "memory_change_mi": "total_memory_mi",
+        "throughput_change_rps": "Throughput_RPS",
+        "latency_change_ms": "Latency_ms",
+        "power_change_w": "power_w",
+    }
 
-    features["throughput_rolling_mean_3"] = (
-        features["Throughput_RPS"]
-        .rolling(3)
-        .mean()
-    )
+    for output_column, source_column in difference_sources.items():
+        previous = phase_group[source_column].shift(1)
+        current = features[source_column]
 
-    features["latency_rolling_mean_3"] = (
-        features["Latency_ms"]
-        .rolling(3)
-        .mean()
-    )
+        valid_pair = (
+            current.notna()
+            & previous.notna()
+        )
+
+        features[output_column] = (
+            current - previous
+        ).where(valid_pair)
+
+    # -----------------------------------------------------
+    # Rolling features: three consecutive observations
+    # within the same phase, with no missing source values.
+    # -----------------------------------------------------
+
+    rolling_sources = {
+        "cpu_rolling_mean_3": "total_cpu_m",
+        "cpu_rolling_std_3": "total_cpu_m",
+        "throughput_rolling_mean_3": "Throughput_RPS",
+        "latency_rolling_mean_3": "Latency_ms",
+    }
+
+    for output_column, source_column in rolling_sources.items():
+        rolling_values = phase_group[source_column].rolling(
+            window=3,
+            min_periods=3,
+        )
+
+        if output_column.endswith("_std_3"):
+            calculated = rolling_values.std()
+        else:
+            calculated = rolling_values.mean()
+
+        # Rolling group results have a MultiIndex. Align by
+        # the original row index before assigning to features.
+        calculated = calculated.reset_index(
+            level=0,
+            drop=True,
+        ).sort_index()
+
+        features[output_column] = calculated.reindex(
+            features.index
+        )
 
     # -----------------------------------------------------
     # Keep only rows with valid workload metrics
