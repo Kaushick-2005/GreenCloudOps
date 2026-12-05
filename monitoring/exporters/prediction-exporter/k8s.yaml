@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: greencloudops-prediction-exporter
+  namespace: monitoring
+  labels:
+    app: greencloudops-prediction-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: greencloudops-prediction-exporter
+  template:
+    metadata:
+      labels:
+        app: greencloudops-prediction-exporter
+    spec:
+      containers:
+        - name: prediction-exporter
+          image: greencloudops-prediction-exporter:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9108
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: greencloudops-prediction-exporter
+  namespace: monitoring
+  labels:
+    app: greencloudops-prediction-exporter
+spec:
+  selector:
+    app: greencloudops-prediction-exporter
+  ports:
+    - name: metrics
+      port: 9108
+      targetPort: metrics
+  type: ClusterIP
