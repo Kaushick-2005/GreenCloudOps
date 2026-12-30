@@ -165,3 +165,23 @@ def test_fleet_api(trained, cfg, monkeypatch):
     assert "answer" in c.post("/assistant", json={"message": "status"}).json()
     api.get_fleet.cache_clear()
     api.get_assistant.cache_clear()
+
+
+def test_shap_fallback_matches_library(trained, cfg, monkeypatch):
+    """If the shap library cannot read the model, built-in TreeSHAP gives the same attributions."""
+    import shap
+
+    from greencloudops.explain import shap_top
+
+    pred, _ = trained
+    df = generate_app("shop", 9, 4, cfg)
+    X = build_features(df["demand"], cfg).iloc[[9000]]
+    a = shap_top(pred, X)
+
+    def boom(*args, **kw):
+        raise ValueError("could not convert string to float")
+
+    monkeypatch.setattr(shap, "TreeExplainer", boom)
+    b = shap_top(pred, X)
+    assert [t["feature"] for t in a["top"]] == [t["feature"] for t in b["top"]]
+    assert abs(a["top"][0]["shap"] - b["top"][0]["shap"]) < 1e-3

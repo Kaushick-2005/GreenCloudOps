@@ -8,15 +8,27 @@ VARY = ["lag_1", "lag_5", "mean_5", "mean_15", "max_5", "diff_5"]
 
 
 def shap_top(pred, x_row: pd.DataFrame, k: int = 5) -> dict:
-    import shap
+    """Top-k SHAP attributions for one forecast.
 
-    ex = shap.TreeExplainer(pred.model)
-    sv = np.asarray(ex.shap_values(x_row[pred.features]))[0]
-    base = float(np.ravel(ex.expected_value)[0])
+    Uses the `shap` library; if it cannot read this XGBoost version's model format (a known mismatch between some shap and
+    xgboost releases) it falls back to XGBoost's built-in TreeSHAP (`pred_contribs`), which yields the same values.
+    """
+    X = x_row[pred.features]
+    try:
+        import shap
+
+        ex = shap.TreeExplainer(pred.model)
+        sv = np.asarray(ex.shap_values(X))[0]
+        base = float(np.ravel(ex.expected_value)[0])
+    except Exception:
+        import xgboost as xgb
+
+        contrib = pred.model.get_booster().predict(xgb.DMatrix(X), pred_contribs=True)[0]
+        sv, base = contrib[:-1], float(contrib[-1])
     order = np.argsort(-np.abs(sv))[:k]
     return {
         "base_value": base,
-        "top": [{"feature": pred.features[i], "value": float(x_row[pred.features].iloc[0, i]), "shap": float(sv[i])} for i in order],
+        "top": [{"feature": pred.features[i], "value": float(X.iloc[0, i]), "shap": float(sv[i])} for i in order],
     }
 
 
