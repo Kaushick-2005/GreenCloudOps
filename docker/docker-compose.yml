@@ -1,0 +1,12 @@
+services:
+  api:
+    build: {context: .., dockerfile: docker/Dockerfile}
+    ports: ["8000:8000"]
+    volumes: ["gco-models:/app/models", "gco-results:/app/results"]
+  dashboard:
+    build: {context: .., dockerfile: docker/Dockerfile}
+    command: ["streamlit", "run", "dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    ports: ["8501:8501"]
+    depends_on: [api]
+    volumes: ["gco-models:/app/models", "gco-results:/app/results"]
+volumes: {gco-models: {}, gco-results: {}}

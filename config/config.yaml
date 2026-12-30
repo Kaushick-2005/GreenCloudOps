@@ -1,0 +1,106 @@
+# GreenCloudOps configuration. Every number here is an assumption of the
+# SIMULATOR; replace power/cost/carbon values with measured ones (Kepler, cloud bill,
+# grid API) before making claims in a paper.
+seed: 42
+
+sim:
+  warmup_days: 8            # >= 1 week so weekly seasonal features exist at evaluation time
+  test_days: 2              # evaluated period per run
+  train_days: 21            # 3 weeks of history per training series
+  train_seeds: 2            # per profile
+  calib_days: 10
+  calib_seeds: 1            # per profile (MAPIE conformal calibration)
+  eval_seeds: 10            # per profile
+  eval_seed_base: 5000      # final evaluation seeds. Development/tuning used 3000-range seeds (never 5000+).
+  profiles: [shop, stream, office, food]   # weekly app workloads (see fleet.apps); legacy: diurnal, spiky, flashcrowd, trending
+  base_cores: 3.0           # mean demand (cores) of the synthetic service
+  decision_interval: 5      # minutes; predictive policies decide once per interval
+  core_unit: 0.1
+  min_cores: 0.5
+  max_cores: 48.0
+  sla_util: 0.80            # SLO: utilisation (demand/allocation) must stay below this
+  power_idle_w_per_core: 2.0
+  power_dyn_w_per_core: 8.0
+  cost_per_core_hour: 0.04
+  carbon_base_g_per_kwh: 400
+  carbon_amp_g_per_kwh: 150
+
+baselines:
+  static_percentile: 95     # static allocation sized at p95 of training demand
+  hpa: {target_util: 0.70, replica_cores: 0.5, min_replicas: 1, max_replicas: 48, scale_down_stabilization: 5}
+  vpa: {percentile: 90, margin: 1.15, window: 240, update_every: 15}
+  pred_headroom: 1.25       # = 1 / sla_util, the SLO-aligned fixed headroom
+
+prediction:
+  lags: [1, 2, 3, 5, 10, 15, 30, 60]
+  seasonal_lags: [1440, 10080]   # same time yesterday / last week (peak over the target interval)
+  windows: [5, 15, 60]
+  alpha: 0.10               # 90 % conformal intervals (MAPIE)
+  xgb: {n_estimators: 300, max_depth: 5, learning_rate: 0.05, subsample: 0.8, colsample_bytree: 0.8}
+
+caspts:
+  candidates: {low: 0.8, high: 2.0, n: 25}      # multipliers on the predicted peak
+  components: [perf, util, cost, energy, reliability]
+  static_weights: [0.2, 0.2, 0.2, 0.2, 0.2]     # Static-SPTS baseline
+  context_weights:                              # perf, util, cost, energy, reliability
+    surge:  [0.35, 0.05, 0.10, 0.05, 0.45]
+    peak:   [0.30, 0.10, 0.15, 0.10, 0.35]
+    normal: [0.25, 0.20, 0.20, 0.15, 0.20]
+    idle:   [0.15, 0.25, 0.25, 0.25, 0.10]
+  context:
+    surge_ratio: 1.3        # predicted peak > ratio * mean of last `surge_window` minutes
+    surge_window: 15
+    peak_quantile: 0.85
+    idle_quantile: 0.25
+    quantile_window: 1440
+  risk_budget:              # chance constraint: only candidates with P(D <= a) >= 1 - eps are eligible
+    enabled: true
+    by_context: {surge: 0.01, peak: 0.02, normal: 0.05, idle: 0.10}
+    static: 0.05            # Static-SPTS uses one fixed budget
+  green:                    # energy weight scales with grid carbon intensity
+    enabled: true
+    gamma: 1.0
+    clip: [0.5, 2.0]
+    ci_ref: 400
+
+prometheus:
+  url: http://localhost:9090
+  # Metric names differ between cAdvisor / Kepler versions: adjust to your cluster.
+  cpu_query: 'sum(rate(container_cpu_usage_seconds_total{{namespace="{namespace}",pod=~"{deployment}-.*",container!="",container!="POD"}}[1m]))'
+  power_query: 'sum(rate(kepler_container_joules_total{{container_namespace="{namespace}",pod_name=~"{deployment}-.*"}}[1m]))'
+
+data:
+  external_trace: null      # optional CSV (see docs/RUNBOOK_K8S.md and README: Alibaba trace)
+
+# ---------------------------------------------------------------- v2: fleet, resources, approval, assistant
+resources:                  # per-resource parameters (the scorer is resource-agnostic; keys keep the *_cores names)
+  cpu:    {unit_label: cores, min_cores: 0.5, max_cores: 48.0,  core_unit: 0.1, sla_util: 0.80, power_idle_w_per_core: 2.0, power_dyn_w_per_core: 8.0, cost_per_core_hour: 0.04}
+  memory: {unit_label: GiB,   min_cores: 1.0, max_cores: 160.0, core_unit: 0.5, sla_util: 0.85, power_idle_w_per_core: 0.4, power_dyn_w_per_core: 0.2, cost_per_core_hour: 0.005}
+
+fleet:                      # ILLUSTRATIVE apps with realistic weekly shapes (not real company data)
+  history_days: 8           # simulated history before 'now'
+  sim_days: 3               # days the demo clock can move through after history
+  seed: 2024
+  unexpected_ratio: 1.5     # actual / typical-for-this-time above this => "unexpected surge"
+  apps:
+    shop:   {label: ShopKart,   kind: "Online shopping (Flipkart / Amazon-like)",     peak_cores: 8.0,  peak_gib: 12.0}
+    stream: {label: StreamFlix, kind: "Video streaming (Netflix / YouTube-like)",     peak_cores: 12.0, peak_gib: 20.0}
+    office: {label: WorkDesk,   kind: "Office / banking SaaS (business hours)",       peak_cores: 6.0,  peak_gib: 10.0}
+    food:   {label: FoodRush,   kind: "Food delivery (Swiggy / Zomato-like)",         peak_cores: 7.0,  peak_gib: 8.0}
+  live:                     # optional: apply approved changes to real Deployments (dry-run unless dry_run: false)
+    enabled: false
+    dry_run: true
+    namespace: boutique
+    container: server
+    deployments: {shop: frontend, stream: recommendationservice, office: checkoutservice, food: cartservice}
+
+approval:
+  mode: manual              # manual | auto_scale_up (scale-ups applied automatically, scale-downs need approval) | auto
+  min_change_pct: 10        # ignore recommendations within 10 % of the current allocation
+
+assistant:
+  backend: rules            # rules (always works, no LLM) | ollama | openai  (env GCO_ASSISTANT_BACKEND overrides)
+  ollama_url: http://localhost:11434
+  ollama_model: llama3.1
+  openai_base_url: https://api.openai.com/v1   # any OpenAI-compatible server
+  openai_model: gpt-4o-mini                    # key from env OPENAI_API_KEY

@@ -1,0 +1,71 @@
+# GreenCloudOps API + dashboard inside the cluster, with RBAC limited to patching Deployments in `boutique`.
+apiVersion: v1
+kind: Namespace
+metadata: {name: greencloudops}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: gco, namespace: greencloudops}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: gco-patcher, namespace: boutique}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: gco-patcher, namespace: boutique}
+subjects: [{kind: ServiceAccount, name: gco, namespace: greencloudops}]
+roleRef: {kind: Role, name: gco-patcher, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gco-api, namespace: greencloudops}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: gco-api}}
+  template:
+    metadata: {labels: {app: gco-api}}
+    spec:
+      serviceAccountName: gco
+      containers:
+        - name: api
+          image: greencloudops:latest
+          imagePullPolicy: IfNotPresent     # `minikube image load greencloudops:latest` / `k3s ctr images import`
+          ports: [{containerPort: 8000}]
+          readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: 20}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gco-api, namespace: greencloudops}
+spec:
+  selector: {app: gco-api}
+  ports: [{port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gco-dashboard, namespace: greencloudops}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: gco-dashboard}}
+  template:
+    metadata: {labels: {app: gco-dashboard}}
+    spec:
+      serviceAccountName: gco
+      containers:
+        - name: dashboard
+          image: greencloudops:latest
+          imagePullPolicy: IfNotPresent
+          command: ["streamlit", "run", "dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+          ports: [{containerPort: 8501}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gco-dashboard, namespace: greencloudops}
+spec:
+  type: NodePort
+  selector: {app: gco-dashboard}
+  ports: [{port: 8501, targetPort: 8501}]
